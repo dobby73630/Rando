@@ -64,6 +64,19 @@ class TopoMapView(context: Context) : View(context) {
     private val ratio = 1.5   // agrandit les tuiles 256 px pour les rendre lisibles sur la montre
 
     var onQuit: (() -> Unit)? = null
+    /** Itinéraire planifié sur la montre validé. */
+    var onPlanned: ((List<TP>) -> Unit)? = null
+
+    // ---- planification sur la montre ----
+    private var planning = false
+    private val planWps = ArrayList<TP>()
+    private val planSegs = ArrayList<List<TP>>()
+    private var planBusy = false
+    private var planTrails = true
+    private val planExec = Executors.newSingleThreadExecutor()
+    private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF111111.toInt(); strokeWidth = 3f }
+    private val wpPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+    private val wpRing = stroke(0xFF2F5D3A.toInt(), 4f)
 
     // ---- tuiles ----
     private val cache = object : LruCache<Long, Bitmap>(28 * 1024 * 1024) {
@@ -106,7 +119,7 @@ class TopoMapView(context: Context) : View(context) {
 
     // ---- commandes à l'écran ----
     private var controlsUntil = 0L
-    private val controlsVisible get() = System.currentTimeMillis() < controlsUntil
+    private val controlsVisible get() = planning || System.currentTimeMillis() < controlsUntil
     private data class Btn(val id: String, val x: Float, val y: Float, val r: Float)
 
     init {
@@ -132,6 +145,7 @@ class TopoMapView(context: Context) : View(context) {
 
     fun release() {
         loader.shutdownNow()
+        planExec.shutdownNow()
         layers.forEach { it.second.close() }
     }
 
@@ -186,9 +200,13 @@ class TopoMapView(context: Context) : View(context) {
         c.translate(w / 2, h / 2)
         c.rotate(-mapBearing)
         drawTiles(c, s, hypot(w, h) / 2)
-        drawRoute(c, s)
+        if (planning) drawPlan(c, s) else drawRoute(c, s)
         drawPosition(c, s)
         c.restore()
+        if (planning) {
+            val mx = w / 2; val my = h / 2
+            c.drawLine(mx - 22, my, mx + 22, my, crossPaint); c.drawLine(mx, my - 22, mx, my + 22, crossPaint)
+        }
 
         drawHud(c, w, h)
     }
@@ -298,6 +316,66 @@ class TopoMapView(context: Context) : View(context) {
         c.drawCircle(sx(to), sy(to), 10f, casing); c.drawCircle(sx(to), sy(to), 9f, if (r.isReturn) startPaint else endPaint)
     }
 
+    private fun planPoints(): List<TP> = planSegs.flatMapIndexed { i, sg -> if (i == 0) sg else sg.drop(1) }
+
+    private fun drawPlan(c: Canvas, s: Double) {
+        val pts = planPoints()
+        fun px(p: TP) = ((wx(p.lon) - cx) * s).toFloat()
+        fun py(p: TP) = ((wy(p.lat) - cy) * s).toFloat()
+        if (pts.size >= 2) {
+            val all = Path().apply { moveTo(px(pts[0]), py(pts[0])); for (i in 1 until pts.size) lineTo(px(pts[i]), py(pts[i])) }
+            c.drawPath(all, casing)
+            val up = Geo.slopeUp(pts)
+            var i = 0
+            while (i < up.size) {
+                val u = up[i]
+                val p = Path().apply { moveTo(px(pts[i]), py(pts[i])) }
+                while (i < up.size && up[i] == u) { p.lineTo(px(pts[i + 1]), py(pts[i + 1])); i++ }
+                c.drawPath(p, if (u) routePaint else downPaint)
+            }
+        }
+        planWps.forEachIndexed { i, p ->
+            val fill = when (i) { 0 -> startPaint; planWps.lastIndex -> endPaint; else -> wpPaint }
+            c.drawCircle(px(p), py(p), 10f, fill); c.drawCircle(px(p), py(p), 10f, wpRing)
+        }
+    }
+
+    fun startPlanning() {
+        planning = true; follow = false; headingUp = false
+        planWps.clear(); planSegs.clear(); planBusy = false
+        val f = Nav.fix.value
+        if (f != null) { planWps.add(TP(f.lat, f.lon, f.altitude ?: Double.NaN)); say("Départ = ta position") }
+        else say("Place la croix, touche +")
+        invalidate()
+    }
+
+    private fun centerPoint() = TP(Geo.tileYToLat(cy, 0), cx * 360.0 - 180.0)
+
+    private fun planAdd(p: TP) {
+        if (planBusy) return
+        val prev = planWps.lastOrNull()
+        planWps.add(p)
+        if (prev == null) { invalidate(); return }
+        if (!planTrails) { planSegs.add(listOf(prev, p)); invalidate(); return }
+        planBusy = true; invalidate()
+        planExec.execute {
+            val seg = WearRouter.route(prev, p)
+            main.post {
+                planBusy = false
+                if (!planning) return@post
+                if (seg == null) say("Pas de réseau → ligne droite")
+                planSegs.add(seg ?: listOf(prev, p))
+                invalidate()
+            }
+        }
+    }
+
+    private fun planUndo() {
+        if (planBusy || planWps.isEmpty()) return
+        if (planSegs.size == planWps.size - 1 && planSegs.isNotEmpty()) planSegs.removeAt(planSegs.lastIndex)
+        planWps.removeAt(planWps.lastIndex)
+    }
+
     private fun drawPosition(c: Canvas, s: Double) {
         val f = Nav.fix.value ?: return
         val x = ((wx(f.lon) - cx) * s).toFloat(); val y = ((wy(f.lat) - cy) * s).toFloat()
@@ -361,6 +439,17 @@ class TopoMapView(context: Context) : View(context) {
             if (line2 != null) c.drawText(line2, cxs, top + 62f, smallText)
         }
 
+        if (planning) {
+            val pts = planPoints()
+            val (u, d) = Geo.climb(pts)
+            val t1 = if (planBusy) "Calcul…" else Geo.fmtKm(Geo.length(pts))
+            val t2 = "↗ ${u.toInt()} m  ↘ ${d.toInt()} m"
+            val tw = maxOf(text.measureText(t1), smallText.measureText(t2)) + 36f
+            val top = h * 0.22f
+            c.drawRoundRect(RectF(cxs - tw / 2, top, cxs + tw / 2, top + 68f), 24f, 24f, pill)
+            c.drawText(t1, cxs, top + 30f, text); c.drawText(t2, cxs, top + 58f, smallText)
+        }
+
         // flèche du nord quand la carte tourne
         if (headingUp && !ambient) {
             c.save(); c.translate(w - 70f, 120f); c.rotate(-mapBearing)
@@ -388,6 +477,12 @@ class TopoMapView(context: Context) : View(context) {
                     "home" -> if (Nav.returning) "⌂✕" else "⌂"
                     "zin" -> "+"
                     "zout" -> "−"
+                    "plan" -> "✎"
+                    "pquit" -> "✕"
+                    "undo" -> "↶"
+                    "pmode" -> if (planTrails) "S" else "—"
+                    "add" -> "+"
+                    "ok" -> "✓"
                     else -> ""
                 }
                 val tp = if (label.length > 1) smallText else text
@@ -401,9 +496,18 @@ class TopoMapView(context: Context) : View(context) {
 
     private fun buttons(w: Float, h: Float): List<Btn> {
         val r = w * 0.085f
+        if (planning) return listOf(
+            Btn("pquit", w / 2, h * 0.12f, r),
+            Btn("undo", w * 0.13f, h * 0.5f, r),
+            Btn("pmode", w * 0.87f, h * 0.5f, r),
+            Btn("center", w * 0.27f, h * 0.79f, r),
+            Btn("add", w * 0.5f, h * 0.87f, r * 1.15f),
+            Btn("ok", w * 0.73f, h * 0.79f, r),
+        )
         val list = mutableListOf(
             Btn("quit", w / 2, h * 0.14f, r),
             Btn("home", w * 0.28f, h * 0.24f, r),
+            Btn("plan", w * 0.72f, h * 0.24f, r),
             Btn("zin", w * 0.86f, h * 0.5f, r),
             Btn("zout", w * 0.14f, h * 0.5f, r),
             Btn("center", w * 0.30f, h * 0.80f, r),
@@ -415,12 +519,26 @@ class TopoMapView(context: Context) : View(context) {
 
     private fun onButton(id: String) {
         when (id) {
-            "center" -> recenter()
+            "center" -> if (planning) { Nav.fix.value?.let { cx = wx(it.lon); cy = wy(it.lat) } } else recenter()
             "orient" -> { headingUp = !headingUp; if (!headingUp) mapBearing = 0f }
             "layer" -> { layerIdx = (layerIdx + 1) % layers.size; updateZoomLimits(); zoom = zoom.coerceIn(minZoom, maxZoom); clearTiles() }
             "zin" -> zoomBy(1.0)
             "zout" -> zoomBy(-1.0)
             "quit" -> onQuit?.invoke()
+            "plan" -> startPlanning()
+            "pquit" -> { planning = false; planWps.clear(); planSegs.clear(); controlsUntil = 0; say("Planification annulée"); return }
+            "undo" -> planUndo()
+            "pmode" -> { planTrails = !planTrails; say(if (planTrails) "Suivre les sentiers" else "Ligne droite") }
+            "add" -> planAdd(centerPoint())
+            "ok" -> {
+                val pts = planPoints()
+                if (planBusy) return
+                if (pts.size < 2) { say("Ajoute au moins 2 points"); return }
+                planning = false; controlsUntil = 0
+                onPlanned?.invoke(pts)
+                recenter()
+                return
+            }
             "home" -> {
                 val now = System.currentTimeMillis()
                 if (Nav.returning) { Nav.toggleReturn(); say("Retour annulé") }

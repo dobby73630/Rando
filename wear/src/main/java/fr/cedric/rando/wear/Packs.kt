@@ -46,7 +46,37 @@ object PackStore {
 
     fun delete(ctx: Context, id: String) {
         File(root(ctx), id).deleteRecursively()
+        // les itinéraires planifiés sur la montre qui utilisaient cette carte deviennent inutiles
+        root(ctx).listFiles()?.forEach { d ->
+            if (File(d, "meta.json").exists() && d.listFiles()?.none { it.name.endsWith(".part") } != false && !isComplete(d)) d.deleteRecursively()
+        }
         version.value++
+    }
+
+    /** Enregistre un itinéraire planifié sur la montre, en réutilisant les cartes d'un paquet existant. */
+    fun savePlanned(ctx: Context, base: Pack, pts: List<TP>): Pack {
+        val id = "w" + java.util.UUID.randomUUID().toString().take(7)
+        val dir = File(root(ctx), id).apply { mkdirs() }
+        val name = "Montre " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date())
+        val layers = org.json.JSONArray()
+        base.layers.forEach { l ->
+            val rel = File(base.dir, l.file).normalize().relativeTo(dir).path
+            layers.put(JSONObject().apply {
+                put("key", l.key); put("label", l.label); put("file", rel); put("minZ", l.minZ); put("maxZ", l.maxZ)
+            })
+        }
+        val route = org.json.JSONArray()
+        pts.forEach { p -> route.put(org.json.JSONArray().apply { put(p.lat); put(p.lon); if (!p.ele.isNaN()) put(p.ele) }) }
+        val meta = JSONObject().apply {
+            put("id", id); put("name", name); put("created", System.currentTimeMillis())
+            put("layers", layers)
+            base.bbox?.let { put("bbox", org.json.JSONArray(listOf(it.south, it.west, it.north, it.east))) }
+            put("route", route)
+            put("distance", Geo.length(pts)); put("ascent", Geo.climb(pts).first)
+        }
+        File(dir, "meta.json").writeText(meta.toString())
+        version.value++
+        return get(ctx, id)!!
     }
 
     /** Complet = meta.json présent et toutes ses cartes reçues, sans transfert en cours. */

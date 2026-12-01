@@ -45,6 +45,12 @@ class MapActivity : ComponentActivity(), SensorEventListener {
         map = TopoMapView(this)
         map.setPack(pack)
         map.onQuit = { finish() }
+        map.onPlanned = { pts ->
+            val np = PackStore.savePlanned(this, pack, pts)
+            intent.putExtra("pack", np.id)
+            Nav.setRoute(np.id, np.route)
+            Toast.makeText(this, "Itinéraire enregistré : ${np.name}", Toast.LENGTH_SHORT).show()
+        }
         setContentView(map)
         map.requestFocus()
 
