@@ -116,7 +116,15 @@ class MapActivity : ComponentActivity(), SensorEventListener {
     override fun onDestroy() {
         if (::map.isInitialized) {
             map.release()
-            if (isFinishing) { NavService.stop(this); Nav.clear() }
+            if (isFinishing) {
+                val name = Nav.packId?.let { PackStore.get(this, it)?.name } ?: "Rando"
+                val saved = runCatching { HikeStore.saveCurrent(this, name) }.getOrNull()
+                if (saved != null) {
+                    Toast.makeText(this, "Rando enregistrée (${Geo.fmtKm(Nav.stats.value.walked)})", Toast.LENGTH_SHORT).show()
+                    HikeStore.push(this)
+                }
+                NavService.stop(this); Nav.clear()
+            }
         }
         super.onDestroy()
     }

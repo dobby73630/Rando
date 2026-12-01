@@ -20,8 +20,8 @@ android {
         applicationId = "fr.cedric.rando"
         minSdk = 30
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.7"
+        versionCode = 8
+        versionName = "0.8"
     }
 
     signingConfigs {
@@ -70,6 +70,7 @@ dependencies {
     // Mode ambiant (l'appli reste à l'écran poignet baissé) + icône sur le cadran
     implementation("androidx.wear:wear:1.3.0")
     implementation("androidx.wear:wear-ongoing:1.0.0")
+    implementation("androidx.wear:wear-input:1.1.0")
 
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")

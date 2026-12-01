@@ -97,9 +97,10 @@ class PackService : Service() {
                     if (p is PackProgress.Download) update("Téléchargement ${p.layer.label} : ${p.done}/${p.total}", p.done.toFloat() / p.total)
                 }
                 update("Envoi à la montre…", 0f)
-                val ok = PackBuilder.send(this@PackService, req.id, dir) { p ->
+                val ok = PackBuilder.send(this@PackService, req.id, dir, req.wifi) { p ->
                     when (p) {
-                        is PackProgress.Send -> update("Envoi à la montre : ${p.file}", p.pct / 100f)
+                        is PackProgress.Status -> update(p.text, p.pct)
+                        is PackProgress.Send -> update("Envoi Bluetooth : ${p.file}", p.pct / 100f)
                         is PackProgress.WaitAck -> update("Attente de la montre…", null)
                         else -> {}
                     }

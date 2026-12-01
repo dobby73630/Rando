@@ -1,0 +1,210 @@
+package fr.cedric.rando
+
+import android.content.Context
+import android.net.Uri
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.DistanceRecord
+import androidx.health.connect.client.records.ElevationGainedRecord
+import androidx.health.connect.client.records.ExerciseRoute
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.Record
+import androidx.health.connect.client.records.metadata.Metadata
+import androidx.health.connect.client.units.Length
+import com.google.android.gms.wearable.ChannelClient
+import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.WearableListenerService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+
+const val PATH_HIKE = "/rando-hike/"
+const val PATH_HIKE_ACK = "/rando-hikeack/"
+
+class HikeSample(val t: Long, val lat: Double, val lon: Double, val alt: Double, val hr: Int)
+
+/** Une rando enregistrée par la montre. */
+class Hike(val file: File, o: JSONObject) {
+    val id: String = o.getString("id")
+    val name: String = o.optString("name", "Rando")
+    val start: Long = o.optLong("start")
+    val end: Long = o.optLong("end")
+    val walked: Double = o.optDouble("walked", 0.0)
+    val movingMs: Long = o.optLong("movingMs")
+    val ascent: Double = o.optDouble("ascent", 0.0)
+    val descent: Double = o.optDouble("descent", 0.0)
+    val avgBpm: Int = o.optInt("avgBpm")
+    val maxBpm: Int = o.optInt("maxBpm")
+    val exported: Boolean = o.optBoolean("exported", false)
+    val samples: List<HikeSample> by lazy {
+        val a = o.optJSONArray("samples") ?: JSONArray()
+        (0 until a.length()).map {
+            val p = a.getJSONArray(it)
+            HikeSample(p.getLong(0), p.getDouble(1), p.getDouble(2), if (p.isNull(3)) Double.NaN else p.getDouble(3), p.optInt(4))
+        }
+    }
+    val durationMs get() = end - start
+
+    fun toRoute(): Route = Route(id = "hike-$id", name = name, importedTrack = samples.map { TP(it.lat, it.lon, it.alt) })
+}
+
+object HikeStore {
+    /** Incrémenté quand une rando arrive / change. */
+    val version = MutableStateFlow(0)
+
+    fun dir(ctx: Context) = File(ctx.filesDir, "hikes").apply { mkdirs() }
+
+    fun all(ctx: Context): List<Hike> = dir(ctx).listFiles { f -> f.name.endsWith(".json") }
+        ?.mapNotNull { f -> runCatching { Hike(f, JSONObject(f.readText())) }.getOrNull() }
+        ?.sortedByDescending { it.start } ?: emptyList()
+
+    fun delete(ctx: Context, h: Hike) { h.file.delete(); version.value++ }
+
+    fun update(h: Hike, change: (JSONObject) -> Unit) {
+        val o = JSONObject(h.file.readText()); change(o); h.file.writeText(o.toString())
+        version.value++
+    }
+
+    fun gpx(h: Hike): String = buildString {
+        val iso = java.time.format.DateTimeFormatter.ISO_INSTANT
+        append("""<?xml version="1.0" encoding="UTF-8"?>""").append('\n')
+        append("""<gpx version="1.1" creator="Carte Rando" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">""").append('\n')
+        append("<trk><name>").append(h.name.replace("&", "&amp;").replace("<", "&lt;")).append("</name><type>hiking</type><trkseg>\n")
+        h.samples.forEach { s ->
+            append("""<trkpt lat="${s.lat}" lon="${s.lon}">""")
+            if (!s.alt.isNaN()) append("<ele>").append(s.alt).append("</ele>")
+            append("<time>").append(iso.format(Instant.ofEpochMilli(s.t))).append("</time>")
+            if (s.hr > 0) append("<extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>${s.hr}</gpxtpx:hr></gpxtpx:TrackPointExtension></extensions>")
+            append("</trkpt>\n")
+        }
+        append("</trkseg></trk></gpx>\n")
+    }
+}
+
+/**
+ * Envoi vers Health Connect, que Samsung Health synchronise :
+ * séance « Randonnée » avec le parcours GPS, la distance, le D+ et le cardio.
+ */
+object HealthExport {
+    const val ROUTE_PERMISSION = "android.permission.health.WRITE_EXERCISE_ROUTE"
+
+    val PERMISSIONS: Set<String> = setOf(
+        HealthPermission.getWritePermission(ExerciseSessionRecord::class),
+        HealthPermission.getWritePermission(DistanceRecord::class),
+        HealthPermission.getWritePermission(ElevationGainedRecord::class),
+        HealthPermission.getWritePermission(HeartRateRecord::class),
+        ROUTE_PERMISSION,
+    )
+
+    fun available(ctx: Context) = HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE
+
+    suspend fun granted(ctx: Context): Set<String> = runCatching {
+        HealthConnectClient.getOrCreate(ctx).permissionController.getGrantedPermissions()
+    }.getOrDefault(emptySet())
+
+    suspend fun hasPermissions(ctx: Context) = granted(ctx).containsAll(PERMISSIONS - ROUTE_PERMISSION)
+
+    suspend fun export(ctx: Context, h: Hike) {
+        if (!available(ctx)) error("Health Connect n'est pas disponible sur ce téléphone")
+        val perms = granted(ctx)
+        if (!perms.containsAll(PERMISSIONS - ROUTE_PERMISSION)) error("autorise d'abord Carte Rando (bouton « Autoriser Samsung Health »)")
+        val client = HealthConnectClient.getOrCreate(ctx)
+        val zone = ZoneId.systemDefault()
+        val start = Instant.ofEpochMilli(h.start)
+        val end = Instant.ofEpochMilli(maxOf(h.end, h.start + 60_000))
+        val o1 = zone.rules.getOffset(start); val o2 = zone.rules.getOffset(end)
+        val pts = h.samples.filter { it.t in h.start..end.toEpochMilli() }.sortedBy { it.t }
+
+        val route = if (ROUTE_PERMISSION in perms && pts.size >= 2) runCatching {
+            ExerciseRoute(pts.map { s ->
+                ExerciseRoute.Location(
+                    time = Instant.ofEpochMilli(s.t), latitude = s.lat, longitude = s.lon,
+                    altitude = if (s.alt.isNaN()) null else Length.meters(s.alt),
+                )
+            })
+        }.getOrNull() else null
+
+        fun session(r: ExerciseRoute?) = ExerciseSessionRecord(
+            startTime = start, startZoneOffset = o1, endTime = end, endZoneOffset = o2,
+            metadata = Metadata.manualEntry(clientRecordId = "rando-session-${h.id}"),
+            exerciseType = ExerciseSessionRecord.EXERCISE_TYPE_HIKING,
+            title = h.name,
+            notes = "Carte Rando · ${Geo.fmtKm(h.walked)} · D+ ${h.ascent.toInt()} m",
+            exerciseRoute = r,
+        )
+
+        val records = mutableListOf<Record>(session(route))
+        if (h.walked > 0) records += DistanceRecord(
+            startTime = start, startZoneOffset = o1, endTime = end, endZoneOffset = o2,
+            distance = Length.meters(h.walked),
+            metadata = Metadata.manualEntry(clientRecordId = "rando-dist-${h.id}"),
+        )
+        if (h.ascent > 0) records += ElevationGainedRecord(
+            startTime = start, startZoneOffset = o1, endTime = end, endZoneOffset = o2,
+            elevation = Length.meters(h.ascent),
+            metadata = Metadata.manualEntry(clientRecordId = "rando-elev-${h.id}"),
+        )
+        val hr = pts.filter { it.hr in 30..230 }.map { HeartRateRecord.Sample(Instant.ofEpochMilli(it.t), it.hr.toLong()) }
+        if (hr.isNotEmpty()) records += HeartRateRecord(
+            startTime = start, startZoneOffset = o1, endTime = end, endZoneOffset = o2,
+            samples = hr,
+            metadata = Metadata.manualEntry(clientRecordId = "rando-hr-${h.id}"),
+        )
+        try {
+            client.insertRecords(records)
+        } catch (e: Exception) {
+            if (route == null) throw e
+            // parcours refusé : on renvoie sans le tracé GPS
+            records[0] = session(null)
+            client.insertRecords(records)
+        }
+        HikeStore.update(h) { it.put("exported", true) }
+    }
+}
+
+/** Reçoit les randos envoyées par la montre. */
+class PhoneListenerService : WearableListenerService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun target(channel: ChannelClient.Channel): File? {
+        if (!channel.path.startsWith(PATH_HIKE)) return null
+        val name = channel.path.removePrefix(PATH_HIKE)
+        if (name.contains("/") || name.contains("..") || !name.endsWith(".json")) return null
+        return File(HikeStore.dir(this), name)
+    }
+
+    override fun onChannelOpened(channel: ChannelClient.Channel) {
+        val f = target(channel) ?: return
+        Wearable.getChannelClient(this).receiveFile(channel, Uri.fromFile(File(f.path + ".part")), false)
+    }
+
+    override fun onInputClosed(channel: ChannelClient.Channel, closeReason: Int, appSpecificErrorCode: Int) {
+        val f = target(channel) ?: return
+        val part = File(f.path + ".part")
+        if (closeReason != ChannelClient.ChannelCallback.CLOSE_REASON_NORMAL || !part.exists()) { part.delete(); return }
+        val ok = runCatching { JSONObject(part.readText()) }.isSuccess
+        if (!ok) { part.delete(); return }
+        // déjà reçue ? on garde l'état « exporté »
+        val wasExported = runCatching { JSONObject(f.readText()).optBoolean("exported") }.getOrDefault(false)
+        f.delete(); part.renameTo(f)
+        if (wasExported) runCatching { val o = JSONObject(f.readText()); o.put("exported", true); f.writeText(o.toString()) }
+        HikeStore.version.value++
+        val id = f.name.removeSuffix(".json")
+        Wearable.getMessageClient(this).sendMessage(channel.nodeId, PATH_HIKE_ACK + id, ByteArray(0))
+        // envoi automatique vers Samsung Health si autorisé
+        if (!wasExported) scope.launch {
+            runCatching {
+                val h = Hike(f, JSONObject(f.readText()))
+                if (HealthExport.hasPermissions(this@PhoneListenerService)) HealthExport.export(this@PhoneListenerService, h)
+            }
+        }
+    }
+}

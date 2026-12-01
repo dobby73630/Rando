@@ -53,6 +53,14 @@ object PackStore {
         version.value++
     }
 
+    fun rename(ctx: Context, id: String, name: String) {
+        val f = File(File(root(ctx), id), "meta.json")
+        if (!f.exists()) return
+        val o = JSONObject(f.readText()); o.put("name", name)
+        f.writeText(o.toString())
+        version.value++
+    }
+
     /** Enregistre un itinéraire planifié sur la montre, en réutilisant les cartes d'un paquet existant. */
     fun savePlanned(ctx: Context, base: Pack, pts: List<TP>): Pack {
         val id = "w" + java.util.UUID.randomUUID().toString().take(7)
@@ -144,6 +152,19 @@ class ReceiverService : WearableListenerService() {
         val (id, name) = parts
         if (id.contains("..") || name.contains("..")) return null
         return File(PackStore.root(this), id).apply { mkdirs() } to name
+    }
+
+    override fun onMessageReceived(ev: com.google.android.gms.wearable.MessageEvent) {
+        when {
+            ev.path.startsWith(PATH_WIFI) -> {
+                WifiOffer.save(this, ev.sourceNodeId, String(ev.data))
+                if (!WifiOffer.tryStart(this)) {
+                    // Android refuse de démarrer en arrière-plan : on demande d'ouvrir l'appli
+                    Wearable.getMessageClient(this).sendMessage(ev.sourceNodeId, PATH_WIFI_OPEN + ev.path.removePrefix(PATH_WIFI), ByteArray(0))
+                }
+            }
+            ev.path.startsWith(PATH_HIKE_ACK) -> HikeStore.markSent(this, ev.path.removePrefix(PATH_HIKE_ACK))
+        }
     }
 
     override fun onChannelOpened(channel: ChannelClient.Channel) {

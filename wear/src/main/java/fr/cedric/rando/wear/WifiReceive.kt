@@ -1,0 +1,168 @@
+package fr.cedric.rando.wear
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.google.android.gms.wearable.Wearable
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+const val PATH_WIFI = "/rando-wifi/"
+const val PATH_WIFI_FAIL = "/rando-wfail/"
+const val PATH_WIFI_OPEN = "/rando-wopen/"
+
+/** Offre de transfert Wi-Fi reçue du téléphone, en attente si l'appli n'a pas pu démarrer le service. */
+object WifiOffer {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("wifi", Context.MODE_PRIVATE)
+
+    fun save(ctx: Context, nodeId: String, json: String) =
+        prefs(ctx).edit().putString("offer", json).putString("node", nodeId).putLong("t", System.currentTimeMillis()).apply()
+
+    fun take(ctx: Context): Pair<String, JSONObject>? {
+        val p = prefs(ctx)
+        val json = p.getString("offer", null) ?: return null
+        val node = p.getString("node", null) ?: return null
+        val fresh = System.currentTimeMillis() - p.getLong("t", 0) < 5 * 60_000
+        p.edit().clear().apply()
+        return if (fresh) node to JSONObject(json) else null
+    }
+
+    fun pending(ctx: Context) = prefs(ctx).contains("offer")
+
+    /** Démarre la réception ; retourne false si Android refuse (appli en arrière-plan). */
+    fun tryStart(ctx: Context): Boolean = try {
+        ContextCompat.startForegroundService(ctx, Intent(ctx, WifiReceiveService::class.java)); true
+    } catch (e: Exception) { false }
+}
+
+/** Télécharge les cartes depuis le téléphone par le Wi-Fi (beaucoup plus rapide que le Bluetooth). */
+class WifiReceiveService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var busy = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH, "Réception des cartes", NotificationManager.IMPORTANCE_LOW))
+        ServiceCompat.startForeground(this, NOTIF, notif("Réception Wi-Fi…", 0), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        if (busy) return START_NOT_STICKY
+        val offer = WifiOffer.take(this)
+        if (offer == null) { stopSelf(); return START_NOT_STICKY }
+        busy = true
+        scope.launch {
+            val (node, o) = offer
+            val id = o.getString("id")
+            val msg = Wearable.getMessageClient(this@WifiReceiveService)
+            val err = runCatching { receive(o) }.exceptionOrNull()
+            if (err == null) {
+                PackStore.version.value++
+                runCatching { msg.sendMessage(node, PATH_ACK + id, ByteArray(0)).await() }
+            } else {
+                runCatching { msg.sendMessage(node, PATH_WIFI_FAIL + id, (err.message ?: "erreur").toByteArray()).await() }
+            }
+            busy = false
+            ServiceCompat.stopForeground(this@WifiReceiveService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun notif(text: String, pct: Int) = NotificationCompat.Builder(this, CH)
+        .setSmallIcon(R.drawable.ic_nav)
+        .setContentTitle("Carte Rando")
+        .setContentText(text)
+        .setProgress(100, pct, pct == 0)
+        .setOngoing(true)
+        .build()
+
+    private suspend fun receive(o: JSONObject) {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val got = CompletableDeferred<Network>()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { got.complete(network) }
+        }
+        // demande explicitement le Wi-Fi (Wear OS le coupe quand le Bluetooth suffit)
+        cm.requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
+        val wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CarteRando:wifi")
+        wake.acquire(60 * 60 * 1000L)
+        try {
+            val net = withTimeoutOrNull(30_000) { got.await() }
+                ?: throw IllegalStateException("la montre ne trouve pas de Wi-Fi connu")
+            val id = o.getString("id")
+            val dir = File(PackStore.root(this), id).apply { mkdirs() }
+            File(dir, "meta.json").delete()
+            val ips = o.getJSONArray("ips").let { a -> (0 until a.length()).map { a.getString(it) } }
+            val port = o.getInt("port"); val token = o.getString("token")
+            val files = o.getJSONArray("files").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+            val total = files.sumOf { it.getLong("size") }.coerceAtLeast(1)
+            var doneBytes = 0L
+            var host: String? = null
+            val nm = getSystemService(NotificationManager::class.java)
+            var lastPct = -1
+            for (f in files) {
+                val name = f.getString("name")
+                if (name.contains("..") || name.contains("/")) continue
+                val part = File(dir, "$name.part")
+                val candidates = host?.let { listOf(it) } ?: ips
+                var ok = false
+                for (ip in candidates) {
+                    val c = net.openConnection(URL("http://$ip:$port/$token/$name")) as HttpURLConnection
+                    try {
+                        c.connectTimeout = 5000; c.readTimeout = 30000
+                        if (c.responseCode != 200) continue
+                        c.inputStream.use { ins ->
+                            part.outputStream().use { out ->
+                                val buf = ByteArray(128 * 1024)
+                                while (true) {
+                                    val n = ins.read(buf); if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    doneBytes += n
+                                    val pct = (doneBytes * 100 / total).toInt()
+                                    if (pct != lastPct) { lastPct = pct; nm.notify(NOTIF, notif("Réception Wi-Fi $pct %", pct.coerceAtLeast(1))) }
+                                }
+                            }
+                        }
+                        host = ip; ok = true
+                        break
+                    } catch (e: Exception) {
+                        part.delete()
+                        if (host != null) throw IllegalStateException("transfert Wi-Fi coupé")
+                    } finally { c.disconnect() }
+                }
+                if (!ok) throw IllegalStateException("téléphone injoignable en Wi-Fi (même réseau ?)")
+                val dest = File(dir, name); dest.delete(); part.renameTo(dest)
+            }
+            if (!PackStore.isComplete(dir)) throw IllegalStateException("fichiers incomplets")
+        } finally {
+            runCatching { cm.unregisterNetworkCallback(cb) }
+            runCatching { wake.release() }
+        }
+    }
+
+    companion object {
+        const val CH = "wifi"
+        const val NOTIF = 77
+    }
+}

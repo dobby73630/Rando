@@ -27,6 +27,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -133,6 +135,7 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
             onSend = { sendTarget = SendTarget(it.name, it, null) },
             onDelete = { store.delete(it.id); routes = store.all() },
             onShowJob = { sendTarget = SendTarget("", null, null) },
+            onRename = { r, n -> store.save(r.copy(name = n)); routes = store.all() },
         )
         is Screen.Planner -> {
             BackHandler { screen = Screen.Home }
@@ -162,8 +165,11 @@ fun HomeScreen(
     onSend: (Route) -> Unit,
     onDelete: (Route) -> Unit,
     onShowJob: () -> Unit,
+    onRename: (Route, String) -> Unit,
 ) {
     val job by PackJob.state.collectAsState()
+    var tab by remember { mutableStateOf(0) }
+    var toRename by remember { mutableStateOf<Route?>(null) }
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onImport) }
     var toDelete by remember { mutableStateOf<Route?>(null) }
@@ -196,7 +202,13 @@ fun HomeScreen(
                 }
                 Spacer(Modifier.height(12.dp))
             }
-            if (routes.isEmpty()) {
+            TabRow(selectedTabIndex = tab) {
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Itinéraires") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Mes randos") })
+            }
+            Spacer(Modifier.height(8.dp))
+            if (tab == 1) HikesList(onOpen = onOpen)
+            if (tab == 0 && routes.isEmpty()) {
                 Text(
                     "Aucun itinéraire.\n\n• « Nouvel itinéraire » : touche la carte pour poser des points, le tracé suit les sentiers.\n" +
                         "• « Importer GPX » : ou partage un GPX depuis Visorando, IGNrando, Komoot… vers Carte Rando.\n" +
@@ -204,11 +216,14 @@ fun HomeScreen(
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (tab == 0) LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(routes, key = { it.id }) { r ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
-                            Text(r.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Text(r.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { toRename = r }) { Text("✎ Renommer") }
+                            }
                             Text(
                                 "${Geo.fmtKm(r.distance)} · D+ ${r.climb.first.toInt()} m · D- ${r.climb.second.toInt()} m" +
                                     if (r.editable) "" else " · importé",
@@ -225,6 +240,17 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    toRename?.let { r ->
+        var tmp by remember(r.id) { mutableStateOf(r.name) }
+        AlertDialog(
+            onDismissRequest = { toRename = null },
+            title = { Text("Renommer") },
+            text = { androidx.compose.material3.OutlinedTextField(value = tmp, onValueChange = { tmp = it }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { if (tmp.isNotBlank()) onRename(r, tmp.trim()); toRename = null }) { Text("OK") } },
+            dismissButton = { TextButton(onClick = { toRename = null }) { Text("Annuler") } },
+        )
     }
 
     toDelete?.let { r ->

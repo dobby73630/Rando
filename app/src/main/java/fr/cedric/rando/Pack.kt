@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -30,12 +31,14 @@ data class PackRequest(
     val corridorM: Double,
     val minZ: Int = 8,
     val maxZ: Int,
+    val wifi: Boolean = true,
 )
 
 sealed class PackProgress {
     data class Download(val layer: Layer, val done: Int, val total: Int) : PackProgress()
     data class Send(val file: String, val pct: Int) : PackProgress()
     data object WaitAck : PackProgress()
+    data class Status(val text: String, val pct: Float?) : PackProgress()
 }
 
 const val PATH_PREFIX = "/rando/"
@@ -160,7 +163,23 @@ object PackBuilder {
     }
 
     /** Envoie le dossier à la montre (tuiles d'abord, meta.json en dernier) puis attend l'accusé. */
-    suspend fun send(ctx: Context, packId: String, dir: File, onProgress: (PackProgress) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    /** Wi-Fi d'abord (rapide), Bluetooth en secours. */
+    suspend fun send(ctx: Context, packId: String, dir: File, useWifi: Boolean, onProgress: (PackProgress) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        val nodes = Wearable.getNodeClient(ctx).connectedNodes.await()
+        if (nodes.isEmpty()) throw IllegalStateException("Aucune montre connectée")
+        if (useWifi) {
+            when (val r = WifiTransfer.send(ctx, nodes.first().id, packId, dir) { s, p -> onProgress(PackProgress.Status(s, p)) }) {
+                is WifiTransfer.Result.Done -> { dir.deleteRecursively(); return@withContext true }
+                is WifiTransfer.Result.Failed -> {
+                    onProgress(PackProgress.Status("Wi-Fi impossible (${r.reason}) → Bluetooth", null))
+                    delay(2500)
+                }
+            }
+        }
+        sendBluetooth(ctx, packId, dir, onProgress)
+    }
+
+    private suspend fun sendBluetooth(ctx: Context, packId: String, dir: File, onProgress: (PackProgress) -> Unit): Boolean = withContext(Dispatchers.IO) {
         val nodes = Wearable.getNodeClient(ctx).connectedNodes.await()
         if (nodes.isEmpty()) throw IllegalStateException("Aucune montre connectée")
         val channels = Wearable.getChannelClient(ctx)

@@ -1,6 +1,8 @@
 package fr.cedric.rando
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,6 +39,8 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
     var otm by remember { mutableStateOf(false) }
     var corridor by remember { mutableStateOf(1000.0) }
     var maxZ by remember { mutableStateOf(16) }
+    var packName by remember { mutableStateOf(target.name) }
+    var wifi by remember { mutableStateOf(true) }
     var estimate by remember { mutableStateOf<Pair<Int, Double>?>(null) }
     val js by PackJob.state.collectAsState()
     val status = js?.status
@@ -45,12 +50,13 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
 
     fun request(): PackRequest = PackRequest(
         id = target.route?.id ?: packId,
-        name = target.name,
+        name = packName.ifBlank { target.name },
         route = target.route,
         zone = target.zone,
         layers = buildList { if (ign) add(Layer.IGN); if (otm) add(Layer.OTM) },
         corridorM = corridor,
         maxZ = maxZ,
+        wifi = wifi,
     )
 
     LaunchedEffect(ign, otm, corridor, maxZ) {
@@ -65,11 +71,15 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
         onDismissRequest = { if (finished) PackJob.dismiss(); onClose() },
         title = { Text("Envoyer à la montre") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(js?.name ?: target.name, fontWeight = FontWeight.Bold)
                 target.route?.let { Text("${Geo.fmtKm(it.distance)} · D+ ${it.climb.first.toInt()} m", fontSize = 13.sp) }
                 Spacer(Modifier.height(8.dp))
                 if (status == null) {
+                    OutlinedTextField(
+                        value = packName, onValueChange = { packName = it }, singleLine = true,
+                        label = { Text("Nom sur la montre") }, modifier = Modifier.fillMaxWidth(),
+                    )
                     Text("Fond de carte", fontWeight = FontWeight.Bold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = ign, onCheckedChange = { ign = it }); Text("Plan IGN")
@@ -87,6 +97,13 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         listOf(15 to "Normal", 16 to "Fin", 17 to "Très fin").forEach { (v, l) ->
                             RadioButton(selected = maxZ == v, onClick = { maxZ = v }); Text(l, fontSize = 13.sp)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = wifi, onCheckedChange = { wifi = it })
+                        Column {
+                            Text("Transfert Wi-Fi (rapide)")
+                            Text("Montre et téléphone sur le même Wi-Fi, ou montre sur le partage de connexion. Sinon Bluetooth.", fontSize = 11.sp, color = Color.Gray)
                         }
                     }
                     Spacer(Modifier.height(6.dp))

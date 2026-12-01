@@ -198,7 +198,22 @@ object Nav {
     private var hrSum = 0L
     private var hrCount = 0
 
+    /** Points enregistrés pour l'historique (Samsung Health). */
+    val samples = ArrayList<HikeSample>()
+
+    private fun record(f: NavFix) {
+        val alt = stats.value.altitude ?: f.altitude ?: Double.NaN
+        val hr = stats.value.let { if (it.bpmFresh) it.bpm else 0 }
+        synchronized(samples) {
+            val last = samples.lastOrNull()
+            if (last == null || f.time - last.t > 15_000 || Geo.dist(last.lat, last.lon, f.lat, f.lon) > 5) {
+                samples.add(HikeSample(f.time, f.lat, f.lon, alt, hr))
+            }
+        }
+    }
+
     fun resetStats() {
+        synchronized(samples) { samples.clear() }
         stats.value = Stats(start = System.currentTimeMillis())
         lastStatFix = null; altRef = Double.NaN; baroOffset = Double.NaN; hrSum = 0; hrCount = 0
     }
@@ -243,6 +258,7 @@ object Nav {
         } else if (f.altitude != null) updateAltitude(ref ?: f.altitude)
 
         if (f.accuracy > 30) return
+        record(f)
         val last = lastStatFix
         lastStatFix = f
         if (last == null) return

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import android.app.RemoteInput
+import androidx.wear.input.RemoteInputIntentHelper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,6 +58,21 @@ fun WearApp() {
     val version by PackStore.version.collectAsState()
     var packs by remember { mutableStateOf(PackStore.all(ctx)) }
     var deleteMode by remember { mutableStateOf(false) }
+    var renameMode by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<Pack?>(null) }
+    val keyboard = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val txt = res.data?.let { RemoteInput.getResultsFromIntent(it)?.getCharSequence("name") }?.toString()?.trim()
+        val p = renaming
+        if (p != null && !txt.isNullOrEmpty()) PackStore.rename(ctx, p.id, txt)
+        renaming = null; renameMode = false
+    }
+    fun askName(p: Pack) {
+        renaming = p
+        val i = RemoteInputIntentHelper.createActionRemoteInputIntent()
+        RemoteInputIntentHelper.putRemoteInputsExtra(i, listOf(RemoteInput.Builder("name").setLabel(p.name).build()))
+        RemoteInputIntentHelper.putTitleExtra(i, "Nouveau nom")
+        keyboard.launch(i)
+    }
     var confirm by remember { mutableStateOf<Pack?>(null) }
 
     LaunchedEffect(version) { packs = PackStore.all(ctx) }
@@ -63,7 +80,14 @@ fun WearApp() {
     // rafraîchit au retour sur l'écran
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) packs = PackStore.all(ctx) }
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME) {
+                packs = PackStore.all(ctx)
+                // transfert Wi-Fi en attente (Android n'a pas laissé démarrer en arrière-plan)
+                if (WifiOffer.pending(ctx)) WifiOffer.tryStart(ctx)
+                HikeStore.push(ctx)
+            }
+        }
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
@@ -113,19 +137,35 @@ fun WearApp() {
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         if (deleteMode) confirm = p
+                        else if (renameMode) askName(p)
                         else ctx.startActivity(Intent(ctx, MapActivity::class.java).putExtra("pack", p.id))
                     },
                     label = { Text(p.name, maxLines = 2) },
                     secondaryLabel = { Text(info, maxLines = 1) },
-                    colors = if (deleteMode) ChipDefaults.chipColors(backgroundColor = Color(0xFF6B1F1F)) else ChipDefaults.primaryChipColors(),
+                    colors = when {
+                        deleteMode -> ChipDefaults.chipColors(backgroundColor = Color(0xFF6B1F1F))
+                        renameMode -> ChipDefaults.chipColors(backgroundColor = Color(0xFF1F4B6B))
+                        else -> ChipDefaults.primaryChipColors()
+                    },
                 )
             }
-            if (packs.isNotEmpty()) item {
+            if (packs.isNotEmpty() && !deleteMode) item {
+                CompactChip(
+                    onClick = { renameMode = !renameMode },
+                    label = { Text(if (renameMode) "Terminé" else "Renommer…") },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
+            if (packs.isNotEmpty() && !renameMode) item {
                 CompactChip(
                     onClick = { deleteMode = !deleteMode },
                     label = { Text(if (deleteMode) "Terminé" else "Supprimer…") },
                     colors = ChipDefaults.secondaryChipColors(),
                 )
+            }
+            val pendingHikes = HikeStore.pendingCount(ctx)
+            if (pendingHikes > 0) item {
+                Text("$pendingHikes rando(s) à envoyer au téléphone", style = MaterialTheme.typography.caption3, textAlign = TextAlign.Center)
             }
             if (packs.isNotEmpty()) item {
                 Text(
