@@ -41,6 +41,42 @@ sealed class PackProgress {
 const val PATH_PREFIX = "/rando/"
 const val PATH_ACK = "/rando-ack/"
 
+/** Écritures SQLite sans fsync à chaque tuile (beaucoup plus rapide). */
+fun fast(db: SQLiteDatabase) {
+    db.rawQuery("PRAGMA journal_mode=OFF", null).use { it.moveToFirst() }
+    db.execSQL("PRAGMA synchronous=OFF")
+}
+
+/** Cache de tuiles sur le téléphone : renvoyer la même zone est instantané. */
+class TileCache private constructor(private val db: SQLiteDatabase) {
+    fun get(z: Int, x: Int, y: Int): ByteArray? = synchronized(db) {
+        db.rawQuery("SELECT d FROM t WHERE k=?", arrayOf(Geo.tileKey(z, x, y).toString())).use { c ->
+            if (c.moveToFirst()) c.getBlob(0) else null
+        }
+    }
+
+    fun put(z: Int, x: Int, y: Int, data: ByteArray) = synchronized(db) {
+        db.execSQL("INSERT OR REPLACE INTO t VALUES (?,?,?)", arrayOf<Any>(Geo.tileKey(z, x, y), data, System.currentTimeMillis()))
+    }
+
+    companion object {
+        private val open = HashMap<Layer, TileCache>()
+        private const val MAX_BYTES = 800L * 1024 * 1024
+
+        fun open(ctx: Context, layer: Layer): TileCache = synchronized(open) {
+            open.getOrPut(layer) {
+                val f = java.io.File(ctx.filesDir, "tilecache-${layer.key}.db")
+                // au-delà de 800 Mo on repart de zéro (simple et suffisant)
+                if (f.length() > MAX_BYTES) f.delete()
+                val db = SQLiteDatabase.openOrCreateDatabase(f, null)
+                db.execSQL("PRAGMA synchronous=OFF")
+                db.execSQL("CREATE TABLE IF NOT EXISTS t (k INTEGER PRIMARY KEY, d BLOB, ts INTEGER)")
+                TileCache(db)
+            }
+        }
+    }
+}
+
 object PackBuilder {
 
     fun tiles(req: PackRequest, layer: Layer): Set<Long> {
@@ -64,33 +100,38 @@ object PackBuilder {
             val keys = tiles(req, layer).toList()
             val file = File(dir, "${layer.key}.mbtiles")
             val db = SQLiteDatabase.openOrCreateDatabase(file, null)
+            fast(db)
             db.execSQL("CREATE TABLE metadata (name TEXT, value TEXT)")
             db.execSQL("CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB)")
             db.execSQL("CREATE UNIQUE INDEX tile_index ON tiles (zoom_level, tile_column, tile_row)")
             val ins = db.compileStatement("INSERT OR REPLACE INTO tiles VALUES (?,?,?,?)")
+            val cache = TileCache.open(ctx, layer)
             val done = AtomicInteger(0)
-            val sem = Semaphore(6)
+            // IGN encaisse bien la charge ; OpenTopoMap est un petit serveur bénévole
+            val sem = Semaphore(if (layer == Layer.IGN) 12 else 4)
             val lock = Any()
             coroutineScope {
                 keys.map { k ->
                     async {
-                        sem.withPermit {
-                            val z = Geo.keyZ(k); val x = Geo.keyX(k); val y = Geo.keyY(k)
-                            var data: ByteArray? = null
+                        val z = Geo.keyZ(k); val x = Geo.keyX(k); val y = Geo.keyY(k)
+                        var data: ByteArray? = cache.get(z, x, y)
+                        if (data == null) sem.withPermit {
                             for (attempt in 0..2) {
-                                data = Http.getBytes(layer.url(z, x, y))
+                                data = Http.getTile(layer.url(z, x, y))
                                 if (data != null) break
                             }
-                            if (data != null) synchronized(lock) {
-                                ins.clearBindings()
-                                ins.bindLong(1, z.toLong()); ins.bindLong(2, x.toLong())
-                                ins.bindLong(3, ((1 shl z) - 1 - y).toLong()) // convention TMS
-                                ins.bindBlob(4, data)
-                                ins.executeInsert()
-                            }
-                            val d = done.incrementAndGet()
-                            if (d % 10 == 0 || d == keys.size) onProgress(PackProgress.Download(layer, d, keys.size))
+                            data?.let { if (it.isNotEmpty()) cache.put(z, x, y, it) }
                         }
+                        val bytes = data
+                        if (bytes != null && bytes.isNotEmpty()) synchronized(lock) {
+                            ins.clearBindings()
+                            ins.bindLong(1, z.toLong()); ins.bindLong(2, x.toLong())
+                            ins.bindLong(3, ((1 shl z) - 1 - y).toLong()) // convention TMS
+                            ins.bindBlob(4, bytes)
+                            ins.executeInsert()
+                        }
+                        val d = done.incrementAndGet()
+                        if (d % 10 == 0 || d == keys.size) onProgress(PackProgress.Download(layer, d, keys.size))
                     }
                 }.awaitAll()
             }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,6 +34,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -96,6 +98,13 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
     var routes by remember { mutableStateOf(store.all()) }
     var sendTarget by remember { mutableStateOf<SendTarget?>(null) }
 
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     fun importGpx(uri: Uri) {
         try {
             val (name, pts) = ctx.contentResolver.openInputStream(uri)!!.use { Gpx.parse(it) }
@@ -123,6 +132,7 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
             onOpen = { screen = Screen.Planner(it) },
             onSend = { sendTarget = SendTarget(it.name, it, null) },
             onDelete = { store.delete(it.id); routes = store.all() },
+            onShowJob = { sendTarget = SendTarget("", null, null) },
         )
         is Screen.Planner -> {
             BackHandler { screen = Screen.Home }
@@ -151,7 +161,9 @@ fun HomeScreen(
     onOpen: (Route) -> Unit,
     onSend: (Route) -> Unit,
     onDelete: (Route) -> Unit,
+    onShowJob: () -> Unit,
 ) {
+    val job by PackJob.state.collectAsState()
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onImport) }
     var toDelete by remember { mutableStateOf<Route?>(null) }
@@ -170,6 +182,20 @@ fun HomeScreen(
                 OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) { Text("Importer GPX") }
             }
             Spacer(Modifier.height(12.dp))
+            job?.let { j ->
+                Card(onClick = onShowJob, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("⌚ ${j.name}", fontWeight = FontWeight.Bold)
+                        Text(j.status, style = MaterialTheme.typography.bodySmall)
+                        if (!j.finished) {
+                            val p = j.progress
+                            if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            else LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
             if (routes.isEmpty()) {
                 Text(
                     "Aucun itinéraire.\n\n• « Nouvel itinéraire » : touche la carte pour poser des points, le tracé suit les sentiers.\n" +

@@ -45,22 +45,49 @@ enum class Layer(val key: String, val label: String, val maxZoom: Int) {
 }
 
 object Http {
+    init {
+        // connexions réutilisées (keep-alive) : évite une poignée de main TLS par tuile
+        System.setProperty("http.keepAlive", "true")
+        System.setProperty("http.maxConnections", "16")
+    }
+
+    /** Tuile : octets, tableau vide si elle n'existe pas (404, hors couverture), null si erreur réseau. */
+    fun getTile(url: String): ByteArray? {
+        val c = URL(url).openConnection() as HttpURLConnection
+        return try {
+            c.connectTimeout = 15000; c.readTimeout = 20000
+            c.setRequestProperty("User-Agent", USER_AGENT)
+            val code = c.responseCode
+            if (code != 200) {
+                runCatching { c.errorStream?.use { it.readBytes() } }
+                return if (code == 404 || code == 400 || code == 204) ByteArray(0) else null
+            }
+            c.inputStream.use { it.readBytes() }
+        } catch (e: Exception) {
+            c.disconnect()
+            null
+        }
+    }
+
     /** GET binaire ; null si 404 / erreur. */
     fun getBytes(url: String, timeoutMs: Int = 15000): ByteArray? {
         val c = URL(url).openConnection() as HttpURLConnection
         return try {
             c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
             c.setRequestProperty("User-Agent", USER_AGENT)
-            if (c.responseCode != 200) return null
+            if (c.responseCode != 200) {
+                // on vide la réponse d'erreur pour que la connexion reste réutilisable
+                runCatching { c.errorStream?.use { it.readBytes() } }
+                return null
+            }
             c.inputStream.use { ins ->
-                val bos = ByteArrayOutputStream()
+                val bos = ByteArrayOutputStream(32 * 1024)
                 ins.copyTo(bos)
                 bos.toByteArray()
             }
         } catch (e: Exception) {
-            null
-        } finally {
             c.disconnect()
+            null
         }
     }
 }

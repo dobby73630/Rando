@@ -13,10 +13,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,24 +26,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
 @Composable
 fun SendDialog(target: SendTarget, onClose: () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     var ign by remember { mutableStateOf(true) }
     var otm by remember { mutableStateOf(false) }
     var corridor by remember { mutableStateOf(1000.0) }
     var maxZ by remember { mutableStateOf(16) }
     var estimate by remember { mutableStateOf<Pair<Int, Double>?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var progress by remember { mutableStateOf<Float?>(null) }
-    var job by remember { mutableStateOf<Job?>(null) }
-    var finished by remember { mutableStateOf(false) }
+    val js by PackJob.state.collectAsState()
+    val status = js?.status
+    val progress = js?.progress
+    val finished = js?.finished ?: false
     val packId = remember { UUID.randomUUID().toString().take(8) }
 
     fun request(): PackRequest = PackRequest(
@@ -62,14 +59,14 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
         estimate = withContext(Dispatchers.Default) { PackBuilder.estimate(req) }
     }
 
-    val running = job?.isActive == true
+    val running = js != null && !finished
 
     AlertDialog(
-        onDismissRequest = { if (!running) onClose() },
+        onDismissRequest = { if (finished) PackJob.dismiss(); onClose() },
         title = { Text("Envoyer à la montre") },
         text = {
             Column {
-                Text(target.name, fontWeight = FontWeight.Bold)
+                Text(js?.name ?: target.name, fontWeight = FontWeight.Bold)
                 target.route?.let { Text("${Geo.fmtKm(it.distance)} · D+ ${it.climb.first.toInt()} m", fontSize = 13.sp) }
                 Spacer(Modifier.height(8.dp))
                 if (status == null) {
@@ -100,8 +97,10 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
                     )
                     if ((e?.first ?: 0) > 15000) Text("Beaucoup de tuiles : réduis la zone ou le détail.", fontSize = 12.sp, color = Color(0xFFB00020))
                 } else {
-                    Text(status!!)
+                    Text(status)
                     Spacer(Modifier.height(8.dp))
+                    if (!finished) Text("Tu peux réduire l'appli : ça continue en arrière-plan.", fontSize = 12.sp, color = Color.Gray)
+                    Spacer(Modifier.height(4.dp))
                     if (!finished) {
                         val p = progress
                         if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -114,42 +113,16 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
             if (status == null) {
                 TextButton(
                     enabled = (ign || otm) && estimate != null,
-                    onClick = {
-                        val req = request()
-                        status = "Préparation…"
-                        job = scope.launch {
-                            try {
-                                val dir = PackBuilder.build(ctx, req) { p ->
-                                    if (p is PackProgress.Download) {
-                                        status = "Téléchargement ${p.layer.label} : ${p.done}/${p.total}"
-                                        progress = p.done.toFloat() / p.total
-                                    }
-                                }
-                                status = "Envoi à la montre…"; progress = 0f
-                                val ok = PackBuilder.send(ctx, req.id, dir) { p ->
-                                    when (p) {
-                                        is PackProgress.Send -> { status = "Envoi à la montre : ${p.file}"; progress = p.pct / 100f }
-                                        is PackProgress.WaitAck -> { status = "Attente de la montre…"; progress = null }
-                                        else -> {}
-                                    }
-                                }
-                                status = if (ok) "✓ Reçu par la montre. Ouvre Carte Rando sur la montre."
-                                else "Envoyé, mais la montre n'a pas confirmé. Ouvre Carte Rando sur la montre puis réessaie si besoin."
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                status = "Annulé"
-                            } catch (e: Exception) {
-                                status = "Erreur : ${e.message}"
-                            }
-                            finished = true
-                        }
-                    },
+                    onClick = { PackJob.start(ctx, request()) },
                 ) { Text("Envoyer") }
+            } else if (finished) {
+                TextButton(onClick = { PackJob.dismiss(); onClose() }) { Text("Fermer") }
             } else {
-                TextButton(enabled = finished, onClick = onClose) { Text("Fermer") }
+                TextButton(onClick = onClose) { Text("Masquer") }
             }
         },
         dismissButton = {
-            if (running) TextButton(onClick = { job?.cancel() }) { Text("Annuler") }
+            if (running) TextButton(onClick = { PackJob.cancel(ctx) }) { Text("Annuler") }
             else if (status == null) TextButton(onClick = onClose) { Text("Annuler") }
         },
     )
