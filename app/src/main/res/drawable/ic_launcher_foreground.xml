@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Montagnes + tracé magenta -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#E8E2C8"
+        android:pathData="M24,74 L44,42 L54,56 L64,40 L86,74 z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M44,42 L49,50 L44,48 L40,49 z M64,40 L70,49 L64,47 L59,48 z" />
+    <path android:fillColor="#00000000"
+        android:strokeColor="#E0218A"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M30,80 C40,70 50,82 58,72 C64,64 72,70 80,62" />
+    <path android:fillColor="#E0218A"
+        android:pathData="M80,62 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+</vector>

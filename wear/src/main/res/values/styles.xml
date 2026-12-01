@@ -1,0 +1,7 @@
+<resources>
+    <!-- Carte : pas de « glisser pour fermer » (sinon impossible de déplacer la carte) -->
+    <style name="MapTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowSwipeToDismiss">false</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

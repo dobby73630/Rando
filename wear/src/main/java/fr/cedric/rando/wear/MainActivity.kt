@@ -1,0 +1,138 @@
+package fr.cedric.rando.wear
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
+import androidx.wear.compose.foundation.lazy.items
+import androidx.wear.compose.material.Button
+import androidx.wear.compose.material.ButtonDefaults
+import androidx.wear.compose.material.Chip
+import androidx.wear.compose.material.ChipDefaults
+import androidx.wear.compose.material.CompactChip
+import androidx.wear.compose.material.MaterialTheme
+import androidx.wear.compose.material.Scaffold
+import androidx.wear.compose.material.Text
+import androidx.wear.compose.material.TimeText
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MaterialTheme { WearApp() } }
+    }
+}
+
+@Composable
+fun WearApp() {
+    val ctx = LocalContext.current
+    val version by PackStore.version.collectAsState()
+    var packs by remember { mutableStateOf(PackStore.all(ctx)) }
+    var deleteMode by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Pack?>(null) }
+
+    LaunchedEffect(version) { packs = PackStore.all(ctx) }
+
+    // rafraîchit au retour sur l'écran
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) packs = PackStore.all(ctx) }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+
+    val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
+    LaunchedEffect(Unit) {
+        val list = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS)
+        perms.launch(list.toTypedArray())
+    }
+
+    val c = confirm
+    if (c != null) {
+        Column(
+            Modifier.fillMaxSize().padding(20.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Supprimer « ${c.name} » ?", textAlign = TextAlign.Center)
+            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Button(onClick = { confirm = null }, colors = ButtonDefaults.secondaryButtonColors()) { Text("Non") }
+                Button(onClick = { PackStore.delete(ctx, c.id); confirm = null }, colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFFD62828))) { Text("Oui") }
+            }
+        }
+        return
+    }
+
+    Scaffold(timeText = { TimeText() }) {
+        ScalingLazyColumn(Modifier.fillMaxSize()) {
+            item { Text("Carte Rando", style = MaterialTheme.typography.title3) }
+            if (packs.isEmpty()) {
+                item {
+                    Text(
+                        "Aucune carte.\nSur le téléphone : Carte Rando → itinéraire → « Montre ».",
+                        textAlign = TextAlign.Center, style = MaterialTheme.typography.body2,
+                        modifier = Modifier.padding(horizontal = 12.dp),
+                    )
+                }
+            }
+            items(packs, key = { it.id }) { p ->
+                val info = buildString {
+                    if (p.route.isNotEmpty()) append(Geo.fmtKm(p.distance)).append(" · D+ ").append(p.ascent.toInt()).append(" m")
+                    else append("Zone")
+                    append(" · ").append(p.layers.joinToString("+") { it.key.uppercase() })
+                }
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        if (deleteMode) confirm = p
+                        else ctx.startActivity(Intent(ctx, MapActivity::class.java).putExtra("pack", p.id))
+                    },
+                    label = { Text(p.name, maxLines = 2) },
+                    secondaryLabel = { Text(info, maxLines = 1) },
+                    colors = if (deleteMode) ChipDefaults.chipColors(backgroundColor = Color(0xFF6B1F1F)) else ChipDefaults.primaryChipColors(),
+                )
+            }
+            if (packs.isNotEmpty()) item {
+                CompactChip(
+                    onClick = { deleteMode = !deleteMode },
+                    label = { Text(if (deleteMode) "Terminé" else "Supprimer…") },
+                    colors = ChipDefaults.secondaryChipColors(),
+                )
+            }
+            if (packs.isNotEmpty()) item {
+                Text(
+                    "${"%.0f".format(packs.sumOf { it.sizeMb })} Mo utilisés",
+                    style = MaterialTheme.typography.caption3,
+                )
+            }
+        }
+    }
+}

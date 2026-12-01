@@ -1,0 +1,436 @@
+package fr.cedric.rando.wear
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import android.view.GestureDetector
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.pow
+import kotlin.math.sin
+
+/**
+ * Carte topo hors ligne dessinée à la main : tuiles MBTiles, tracé magenta,
+ * position + cap, infos d'avancement. Zoom à la lunette, au pincement ou double-tap.
+ */
+class TopoMapView(context: Context) : View(context) {
+
+    // ---- données ----
+    private var pack: Pack? = null
+    private var layers: List<Pair<PackLayer, MbTiles>> = emptyList()
+    private var layerIdx = 0
+    private var routeX = DoubleArray(0)   // coordonnées « monde » 0..1 (Web Mercator)
+    private var routeY = DoubleArray(0)
+
+    // ---- vue ----
+    private var cx = 0.5      // centre en coordonnées monde
+    private var cy = 0.5
+    var zoom = 15.0
+        private set
+    private var minZoom = 8.0
+    private var maxZoom = 18.5
+    var follow = true
+    var headingUp = false
+    var ambient = false
+        set(v) { field = v; invalidate() }
+    private var compassHeading: Float? = null
+    private var mapBearing = 0f
+    private val ratio = 1.5   // agrandit les tuiles 256 px pour les rendre lisibles sur la montre
+
+    var onQuit: (() -> Unit)? = null
+
+    // ---- tuiles ----
+    private val cache = object : LruCache<Long, Bitmap>(28 * 1024 * 1024) {
+        override fun sizeOf(key: Long, value: Bitmap) = value.byteCount
+    }
+    private val missing = HashSet<Long>()
+    private val pending = HashSet<Long>()
+    private val loader = Executors.newFixedThreadPool(2)
+    private val main = Handler(Looper.getMainLooper())
+
+    // ---- peintures ----
+    private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val dimPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(0.35f, 0.35f, 0.35f, 1f) })
+    }
+    private val bg = 0xFFEDE9DC.toInt()
+    private val casing = stroke(0xFFFFFFFF.toInt(), 11f)
+    private val routePaint = stroke(0xFFE0218A.toInt(), 7f)
+    private val donePaint = stroke(0xFF9C6A86.toInt(), 6f)
+    private val crumbPaint = stroke(0xFF1C7ED6.toInt(), 4f)
+    private val arrowFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1C7ED6.toInt() }
+    private val arrowEdge = stroke(0xFFFFFFFF.toInt(), 4f)
+    private val accPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x331C7ED6 }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt(); textSize = 30f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD
+    }
+    private val smallText = Paint(text).apply { textSize = 22f; typeface = Typeface.DEFAULT }
+    private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC1E1E1E.toInt() }
+    private val redPill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xEED62828.toInt() }
+    private val greenPill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xEE2F9E44.toInt() }
+    private val btnPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6262626.toInt() }
+    private val northPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD62828.toInt() }
+    private val startPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F9E44.toInt() }
+    private val endPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF111111.toInt() }
+    private val timeFmt = SimpleDateFormat("HH:mm", Locale.FRANCE)
+
+    private fun stroke(c: Int, w: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = c; style = Paint.Style.STROKE; strokeWidth = w; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+
+    // ---- commandes à l'écran ----
+    private var controlsUntil = 0L
+    private val controlsVisible get() = System.currentTimeMillis() < controlsUntil
+    private data class Btn(val id: String, val x: Float, val y: Float, val r: Float)
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    fun setPack(p: Pack) {
+        layers.forEach { it.second.close() }
+        pack = p
+        layers = p.layers.mapNotNull { l ->
+            runCatching { l to MbTiles(java.io.File(p.dir, l.file)) }.getOrNull()
+        }
+        layerIdx = 0
+        updateZoomLimits()
+        routeX = DoubleArray(p.route.size) { wx(p.route[it].lon) }
+        routeY = DoubleArray(p.route.size) { wy(p.route[it].lat) }
+        val b = p.bbox ?: Geo.bbox(p.route)
+        if (p.route.isNotEmpty()) { cx = routeX[0]; cy = routeY[0] }
+        else if (b != null) { cx = wx((b.west + b.east) / 2); cy = wy((b.north + b.south) / 2) }
+        zoom = 15.0.coerceIn(minZoom, maxZoom)
+        clearTiles()
+        invalidate()
+    }
+
+    fun release() {
+        loader.shutdownNow()
+        layers.forEach { it.second.close() }
+    }
+
+    val layerLabel: String get() = layers.getOrNull(layerIdx)?.first?.label ?: "-"
+
+    private fun updateZoomLimits() {
+        val l = layers.getOrNull(layerIdx)?.first ?: return
+        minZoom = l.minZ.toDouble()
+        maxZoom = l.maxZ + 1.5   // un peu de sur-zoom
+    }
+
+    private fun clearTiles() { cache.evictAll(); synchronized(missing) { missing.clear() } }
+
+    // ---- projection ----
+    private fun wx(lon: Double) = (lon + 180.0) / 360.0
+    private fun wy(lat: Double): Double {
+        val l = Math.toRadians(lat.coerceIn(-85.05, 85.05))
+        return (1.0 - ln(kotlin.math.tan(l) + 1.0 / cos(l)) / PI) / 2.0
+    }
+    private val scale get() = 256.0 * ratio * 2.0.pow(zoom)
+
+    // ---- interactions publiques ----
+    fun zoomBy(d: Double) {
+        zoom = (zoom + d).coerceIn(minZoom, maxZoom)
+        invalidate()
+    }
+
+    fun recenter() { follow = true; Nav.fix.value?.let { cx = wx(it.lon); cy = wy(it.lat) }; invalidate() }
+
+    fun setCompass(deg: Float?) {
+        compassHeading = deg
+        if (headingUp || Nav.fix.value != null) invalidate()
+    }
+
+    /** Appelé à chaque nouvelle position. */
+    fun onFix() {
+        val f = Nav.fix.value ?: return
+        if (follow) { cx = wx(f.lon); cy = wy(f.lat) }
+        invalidate()
+    }
+
+    private fun heading(): Float? = Nav.fix.value?.bearing ?: compassHeading
+
+    // ---- dessin ----
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        c.drawColor(if (ambient) 0xFF000000.toInt() else bg)
+        mapBearing = if (headingUp) (heading() ?: mapBearing) else 0f
+        val s = scale
+
+        c.save()
+        c.translate(w / 2, h / 2)
+        c.rotate(-mapBearing)
+        drawTiles(c, s, hypot(w, h) / 2)
+        drawRoute(c, s)
+        drawPosition(c, s)
+        c.restore()
+
+        drawHud(c, w, h)
+    }
+
+    private fun drawTiles(c: Canvas, s: Double, radius: Float) {
+        val layer = layers.getOrNull(layerIdx) ?: return
+        val maxZ = layer.first.maxZ; val minZ = layer.first.minZ
+        val lvl = floor(zoom + 0.3).toInt().coerceIn(minZ, maxZ)
+        val n = 1 shl lvl
+        val t = s / n                      // taille d'une tuile à l'écran
+        val r = radius / s
+        val x0 = floor((cx - r) * n).toInt().coerceAtLeast(0)
+        val x1 = floor((cx + r) * n).toInt().coerceAtMost(n - 1)
+        val y0 = floor((cy - r) * n).toInt().coerceAtLeast(0)
+        val y1 = floor((cy + r) * n).toInt().coerceAtMost(n - 1)
+        val dst = RectF(); val src = Rect()
+        val paint = if (ambient) dimPaint else tilePaint
+        for (x in x0..x1) for (y in y0..y1) {
+            val left = ((x.toDouble() / n - cx) * s).toFloat()
+            val top = ((y.toDouble() / n - cy) * s).toFloat()
+            dst.set(left, top, left + t.toFloat() + 0.6f, top + t.toFloat() + 0.6f)
+            val bmp = tile(layer.second, lvl, x, y)
+            if (bmp != null) { c.drawBitmap(bmp, null, dst, paint); continue }
+            // tuile absente : on agrandit une tuile parente déjà chargée
+            for (k in 1..5) {
+                val pz = lvl - k
+                if (pz < minZ) break
+                val pb = cache.get(Geo.tileKey(pz, x shr k, y shr k)) ?: continue
+                val sub = 256 shr k
+                val ox = (x and ((1 shl k) - 1)) * sub
+                val oy = (y and ((1 shl k) - 1)) * sub
+                src.set(ox, oy, ox + sub, oy + sub)
+                c.drawBitmap(pb, src, dst, paint)
+                break
+            }
+        }
+    }
+
+    private fun tile(db: MbTiles, z: Int, x: Int, y: Int): Bitmap? {
+        val key = Geo.tileKey(z, x, y) // une seule couche en cache à la fois (vidé au changement)
+        cache.get(key)?.let { return it }
+        synchronized(missing) { if (key in missing || key in pending) return null; pending.add(key) }
+        val myLayer = layerIdx
+        loader.execute {
+            val bmp = runCatching { db.tile(z, x, y) }.getOrNull()
+            main.post {
+                synchronized(missing) { pending.remove(key); if (bmp == null) missing.add(key) }
+                if (bmp != null && myLayer == layerIdx) { cache.put(key, bmp); invalidate() }
+            }
+        }
+        return null
+    }
+
+    private fun drawRoute(c: Canvas, s: Double) {
+        val n = routeX.size
+        // trace réellement parcourue
+        val crumb = synchronized(Nav.breadcrumb) { Nav.breadcrumb.toList() }
+        if (crumb.size >= 2) {
+            val p = Path()
+            crumb.forEachIndexed { i, tp ->
+                val x = ((wx(tp.lon) - cx) * s).toFloat(); val y = ((wy(tp.lat) - cy) * s).toFloat()
+                if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+            }
+            c.drawPath(p, crumbPaint)
+        }
+        if (n < 2) return
+        val doneIdx = (Nav.progress.value?.index ?: -1).coerceAtMost(n - 1)
+        val all = Path(); val done = Path()
+        for (i in 0 until n) {
+            val x = ((routeX[i] - cx) * s).toFloat(); val y = ((routeY[i] - cy) * s).toFloat()
+            if (i == 0) all.moveTo(x, y) else all.lineTo(x, y)
+            if (i <= doneIdx + 1) { if (i == 0) done.moveTo(x, y) else done.lineTo(x, y) }
+        }
+        c.drawPath(all, casing)
+        c.drawPath(all, routePaint)
+        if (doneIdx >= 0) c.drawPath(done, donePaint)
+        // départ / arrivée
+        val sx = ((routeX[0] - cx) * s).toFloat(); val sy = ((routeY[0] - cy) * s).toFloat()
+        c.drawCircle(sx, sy, 9f, casing); c.drawCircle(sx, sy, 8f, startPaint)
+        val ex = ((routeX[n - 1] - cx) * s).toFloat(); val ey = ((routeY[n - 1] - cy) * s).toFloat()
+        c.drawCircle(ex, ey, 9f, casing); c.drawCircle(ex, ey, 8f, endPaint)
+    }
+
+    private fun drawPosition(c: Canvas, s: Double) {
+        val f = Nav.fix.value ?: return
+        val x = ((wx(f.lon) - cx) * s).toFloat(); val y = ((wy(f.lat) - cy) * s).toFloat()
+        // cercle de précision
+        val metersPerPx = 40075016.0 * cos(Math.toRadians(f.lat)) / s
+        val accR = (f.accuracy / metersPerPx).toFloat()
+        if (!ambient && accR > 14) c.drawCircle(x, y, accR.coerceAtMost(400f), accPaint)
+        val hd = heading()
+        c.save()
+        c.translate(x, y)
+        if (hd != null) {
+            c.rotate(hd)
+            val a = Path().apply { moveTo(0f, -24f); lineTo(16f, 16f); lineTo(0f, 7f); lineTo(-16f, 16f); close() }
+            c.drawPath(a, arrowEdge); c.drawPath(a, arrowFill)
+        } else {
+            c.drawCircle(0f, 0f, 13f, arrowEdge); c.drawCircle(0f, 0f, 11f, arrowFill)
+        }
+        c.restore()
+    }
+
+    private fun drawHud(c: Canvas, w: Float, h: Float) {
+        val p = Nav.progress.value
+        val f = Nav.fix.value
+        val cxs = w / 2
+
+        // heure
+        c.drawText(timeFmt.format(Date()), cxs, 40f, smallText.apply { color = if (ambient) 0xFFAAAAAA.toInt() else 0xFF222222.toInt() })
+        smallText.color = 0xFFFFFFFF.toInt()
+
+        // bandeau d'infos en haut
+        val line1: String; val line2: String?
+        var bgPaint = pill
+        when {
+            f == null -> { line1 = "Recherche GPS…"; line2 = null }
+            p == null -> { line1 = if (routeX.isEmpty()) "Carte seule" else "…"; line2 = layerLabel }
+            p.arrived -> { line1 = "Arrivée !"; line2 = null; bgPaint = greenPill }
+            p.isOff -> { line1 = "Hors tracé"; line2 = "${p.offRoute.toInt()} m du tracé"; bgPaint = redPill }
+            else -> {
+                line1 = "Reste ${Geo.fmtKm(p.remaining)}"
+                line2 = "↗ ${p.remainingAscent.toInt()} m · fait ${Geo.fmtKm(p.done)}"
+            }
+        }
+        if (!controlsVisible) {
+            val tw = maxOf(text.measureText(line1), line2?.let { smallText.measureText(it) } ?: 0f) + 36f
+            val top = 52f; val bottom = if (line2 != null) 122f else 96f
+            c.drawRoundRect(RectF(cxs - tw / 2, top, cxs + tw / 2, bottom), 26f, 26f, bgPaint)
+            c.drawText(line1, cxs, top + 34f, text)
+            if (line2 != null) c.drawText(line2, cxs, top + 62f, smallText)
+        }
+
+        // flèche du nord quand la carte tourne
+        if (headingUp && !ambient) {
+            c.save(); c.translate(w - 70f, 120f); c.rotate(-mapBearing)
+            val n = Path().apply { moveTo(0f, -18f); lineTo(9f, 8f); lineTo(-9f, 8f); close() }
+            c.drawPath(n, northPaint); c.restore()
+        }
+
+        // altitude GPS en bas
+        val alt = f?.altitude
+        if (!controlsVisible && alt != null && !ambient) {
+            val t = "${alt.toInt()} m"
+            val tw = smallText.measureText(t) + 24f
+            c.drawRoundRect(RectF(cxs - tw / 2, h - 70f, cxs + tw / 2, h - 38f), 16f, 16f, pill)
+            c.drawText(t, cxs, h - 46f, smallText)
+        }
+
+        if (controlsVisible && !ambient) {
+            buttons(w, h).forEach { b ->
+                c.drawCircle(b.x, b.y, b.r, btnPaint)
+                val label = when (b.id) {
+                    "center" -> if (follow) "◉" else "◎"
+                    "orient" -> if (headingUp) "▲" else "N"
+                    "layer" -> layers.getOrNull(layerIdx)?.first?.key?.uppercase() ?: "-"
+                    "quit" -> "✕"
+                    "zin" -> "+"
+                    "zout" -> "−"
+                    else -> ""
+                }
+                val tp = if (label.length > 1) smallText else text
+                c.drawText(label, b.x, b.y + tp.textSize / 3, tp)
+            }
+            main.postDelayed({ invalidate() }, controlsUntil - System.currentTimeMillis() + 50)
+        }
+    }
+
+    private fun buttons(w: Float, h: Float): List<Btn> {
+        val r = w * 0.085f
+        val list = mutableListOf(
+            Btn("quit", w / 2, h * 0.14f, r),
+            Btn("zin", w * 0.86f, h * 0.5f, r),
+            Btn("zout", w * 0.14f, h * 0.5f, r),
+            Btn("center", w * 0.30f, h * 0.80f, r),
+            Btn("orient", w * 0.5f, h * 0.88f, r),
+        )
+        if (layers.size > 1) list.add(Btn("layer", w * 0.70f, h * 0.80f, r))
+        return list
+    }
+
+    private fun onButton(id: String) {
+        when (id) {
+            "center" -> recenter()
+            "orient" -> { headingUp = !headingUp; if (!headingUp) mapBearing = 0f }
+            "layer" -> { layerIdx = (layerIdx + 1) % layers.size; updateZoomLimits(); zoom = zoom.coerceIn(minZoom, maxZoom); clearTiles() }
+            "zin" -> zoomBy(1.0)
+            "zout" -> zoomBy(-1.0)
+            "quit" -> onQuit?.invoke()
+        }
+        controlsUntil = System.currentTimeMillis() + 5000
+        invalidate()
+    }
+
+    // ---- gestes ----
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            follow = false
+            // le déplacement à l'écran est tourné de l'angle de la carte
+            val a = Math.toRadians(mapBearing.toDouble())
+            val rx = dx * cos(a) - dy * sin(a)
+            val ry = dx * sin(a) + dy * cos(a)
+            cx += rx / scale; cy += ry / scale
+            invalidate()
+            return true
+        }
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (controlsVisible) {
+                val hit = buttons(width.toFloat(), height.toFloat())
+                    .firstOrNull { hypot(e.x - it.x, e.y - it.y) <= it.r * 1.25f }
+                if (hit != null) { onButton(hit.id); return true }
+                controlsUntil = 0
+            } else controlsUntil = System.currentTimeMillis() + 5000
+            invalidate()
+            return true
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean { zoomBy(1.0); return true }
+    })
+
+    private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            zoomBy(ln(d.scaleFactor.toDouble()) / ln(2.0)); return true
+        }
+    })
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        scaler.onTouchEvent(e)
+        if (!scaler.isInProgress) gestures.onTouchEvent(e)
+        return true
+    }
+
+    /** Lunette tournante / couronne : zoom. */
+    override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        if (e.action == MotionEvent.ACTION_SCROLL && e.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) {
+            val v = e.getAxisValue(MotionEvent.AXIS_SCROLL)
+            zoomBy(if (v < 0) 0.5 else -0.5)
+            return true
+        }
+        return super.onGenericMotionEvent(e)
+    }
+
+    // empêche le « glisser pour fermer » de Wear OS de voler les déplacements de carte
+    override fun canScrollHorizontally(direction: Int) = true
+}
