@@ -168,13 +168,19 @@ object PackBuilder {
         val nodes = Wearable.getNodeClient(ctx).connectedNodes.await()
         if (nodes.isEmpty()) throw IllegalStateException("Aucune montre connectée")
         if (useWifi) {
-            when (val r = WifiTransfer.send(ctx, nodes.first().id, packId, dir) { s, p -> onProgress(PackProgress.Status(s, p)) }) {
-                is WifiTransfer.Result.Done -> { dir.deleteRecursively(); return@withContext true }
-                is WifiTransfer.Result.Failed -> {
-                    onProgress(PackProgress.Status("Wi-Fi impossible (${r.reason}) → Bluetooth", null))
-                    delay(2500)
+            // 1) Wi-Fi direct (point d'accès privé du téléphone) 2) même réseau Wi-Fi 3) Bluetooth
+            for (direct in listOf(true, false)) {
+                if (!direct && WifiTransfer.localIps().isEmpty()) continue
+                val r = WifiTransfer.send(ctx, nodes.first().id, packId, dir, direct) { s, p -> onProgress(PackProgress.Status(s, p)) }
+                when (r) {
+                    is WifiTransfer.Result.Done -> { dir.deleteRecursively(); return@withContext true }
+                    is WifiTransfer.Result.Failed -> {
+                        onProgress(PackProgress.Status((if (direct) "Wi-Fi direct" else "Wi-Fi") + " impossible : ${r.reason}", null))
+                        delay(2500)
+                    }
                 }
             }
+            onProgress(PackProgress.Status("Envoi en Bluetooth (plus lent)…", null))
         }
         sendBluetooth(ctx, packId, dir, onProgress)
     }

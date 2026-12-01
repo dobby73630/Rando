@@ -100,11 +100,35 @@ object WifiTransfer {
      * Retourne Done quand la montre a tout reçu, Failed pour basculer en Bluetooth.
      */
     suspend fun send(
-        ctx: Context, nodeId: String, packId: String, dir: File,
+        ctx: Context, nodeId: String, packId: String, dir: File, direct: Boolean,
         onStatus: (String, Float?) -> Unit,
     ): Result {
-        val ips = localIps()
-        if (ips.isEmpty()) return Result.Failed("le téléphone n'est pas en Wi-Fi ni en partage de connexion")
+        var hotspot: Hotspot.Info? = null
+        val ips: List<String>
+        if (direct) {
+            // Wi-Fi direct façon Quick Share : le téléphone ouvre un mini point d'accès privé
+            onStatus("Ouverture du Wi-Fi direct…", null)
+            val before = localIps().toSet()
+            hotspot = try { Hotspot.start(ctx) } catch (e: Exception) { return Result.Failed(e.message ?: "point d'accès impossible") }
+            delay(1500)
+            val after = localIps()
+            ips = after.filter { it !in before } + after.filter { it in before }
+            if (ips.isEmpty()) { hotspot.close(); return Result.Failed("pas d'adresse sur le point d'accès") }
+        } else {
+            ips = localIps()
+            if (ips.isEmpty()) return Result.Failed("le téléphone n'est pas en Wi-Fi")
+        }
+        try {
+            return serve(ctx, nodeId, packId, dir, ips, hotspot, onStatus)
+        } finally {
+            hotspot?.close()
+        }
+    }
+
+    private suspend fun serve(
+        ctx: Context, nodeId: String, packId: String, dir: File, ips: List<String>, hotspot: Hotspot.Info?,
+        onStatus: (String, Float?) -> Unit,
+    ): Result {
         val files = dir.listFiles()!!.sortedBy { if (it.name == "meta.json") 1 else 0 }
         val total = files.sumOf { it.length() }.coerceAtLeast(1)
         val token = UUID.randomUUID().toString().replace("-", "")
@@ -119,10 +143,11 @@ object WifiTransfer {
             val offer = JSONObject().apply {
                 put("id", packId); put("port", server.port); put("token", token)
                 put("ips", JSONArray(ips))
+                hotspot?.let { put("ssid", it.ssid); put("pass", it.pass); put("wpa3", it.wpa3) }
                 put("files", JSONArray().apply { files.forEach { f -> put(JSONObject().put("name", f.name).put("size", f.length())) } })
             }
             client.sendMessage(nodeId, PATH_WIFI + packId, offer.toString().toByteArray()).await()
-            onStatus("Connexion Wi-Fi de la montre…", null)
+            onStatus(if (hotspot != null) "Connexion de la montre… (accepte sur la montre si elle demande)" else "Connexion Wi-Fi de la montre…", null)
             var waitLimit = System.currentTimeMillis() + 90_000
             while (true) {
                 val ev = withTimeoutOrNull(1000) { events.receive() }
@@ -160,6 +185,45 @@ object WifiTransfer {
         } finally {
             client.removeListener(listener)
             server.stop()
+        }
+    }
+}
+
+/** Point d'accès local (privé, sans Internet) ouvert par l'appli le temps du transfert. */
+object Hotspot {
+    class Info(val ssid: String, val pass: String, val wpa3: Boolean, private val res: android.net.wifi.WifiManager.LocalOnlyHotspotReservation) {
+        fun close() = runCatching { res.close() }
+    }
+
+    suspend fun start(ctx: Context): Info = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val wm = ctx.applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+        val cb = object : android.net.wifi.WifiManager.LocalOnlyHotspotCallback() {
+            override fun onStarted(res: android.net.wifi.WifiManager.LocalOnlyHotspotReservation) {
+                val info = runCatching {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        val c = res.softApConfiguration
+                        val ssid = if (android.os.Build.VERSION.SDK_INT >= 33) c.wifiSsid?.toString()?.trim('"')
+                        else @Suppress("DEPRECATION") c.ssid
+                        Info(ssid ?: error("nom du réseau inconnu"), c.passphrase ?: "", c.securityType == android.net.wifi.SoftApConfiguration.SECURITY_TYPE_WPA3_SAE, res)
+                    } else {
+                        @Suppress("DEPRECATION") val w = res.wifiConfiguration ?: error("configuration inconnue")
+                        @Suppress("DEPRECATION") Info(w.SSID.trim('"'), w.preSharedKey?.trim('"') ?: "", false, res)
+                    }
+                }
+                info.onSuccess { if (cont.isActive) cont.resumeWith(kotlin.Result.success(it)) else it.close() }
+                    .onFailure { res.close(); if (cont.isActive) cont.resumeWith(kotlin.Result.failure(it)) }
+            }
+
+            override fun onFailed(reason: Int) {
+                if (cont.isActive) cont.resumeWith(kotlin.Result.failure(IllegalStateException(
+                    if (reason == ERROR_INCOMPATIBLE_MODE) "le partage de connexion est déjà actif" else "point d'accès refusé (code $reason)"
+                )))
+            }
+        }
+        try {
+            wm.startLocalOnlyHotspot(cb, android.os.Handler(android.os.Looper.getMainLooper()))
+        } catch (e: Exception) {
+            if (cont.isActive) cont.resumeWith(kotlin.Result.failure(IllegalStateException("autorisation « Appareils à proximité » manquante")))
         }
     }
 }

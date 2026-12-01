@@ -103,13 +103,28 @@ class WifiReceiveService : Service() {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { got.complete(network) }
         }
-        // demande explicitement le Wi-Fi (Wear OS le coupe quand le Bluetooth suffit)
-        cm.requestNetwork(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), cb)
+        val ssid = o.optString("ssid", "")
+        val request = if (ssid.isNotEmpty()) {
+            // Wi-Fi direct : on rejoint le point d'accès privé ouvert par le téléphone
+            val spec = android.net.wifi.WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
+                val pass = o.optString("pass", "")
+                if (pass.isNotEmpty()) { if (o.optBoolean("wpa3")) setWpa3Passphrase(pass) else setWpa2Passphrase(pass) }
+            }.build()
+            NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .setNetworkSpecifier(spec)
+                .build()
+        } else {
+            // même réseau : on demande explicitement le Wi-Fi (Wear OS le coupe quand le Bluetooth suffit)
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
+        }
+        cm.requestNetwork(request, cb)
         val wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CarteRando:wifi")
         wake.acquire(60 * 60 * 1000L)
         try {
-            val net = withTimeoutOrNull(30_000) { got.await() }
-                ?: throw IllegalStateException("la montre ne trouve pas de Wi-Fi connu")
+            val net = withTimeoutOrNull(if (ssid.isNotEmpty()) 75_000 else 30_000) { got.await() }
+                ?: throw IllegalStateException(if (ssid.isNotEmpty()) "la montre n'a pas rejoint le Wi-Fi direct" else "la montre ne trouve pas de Wi-Fi connu")
             val id = o.getString("id")
             val dir = File(PackStore.root(this), id).apply { mkdirs() }
             File(dir, "meta.json").delete()

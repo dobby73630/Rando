@@ -100,11 +100,15 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
     var routes by remember { mutableStateOf(store.all()) }
     var sendTarget by remember { mutableStateOf<SendTarget?>(null) }
 
-    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // notifications (progression) + appareils à proximité (Wi-Fi direct vers la montre)
+    val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
     LaunchedEffect(Unit) {
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val need = listOf(android.Manifest.permission.POST_NOTIFICATIONS, android.Manifest.permission.NEARBY_WIFI_DEVICES).filter {
+                androidx.core.content.ContextCompat.checkSelfPermission(ctx, it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            if (need.isNotEmpty()) perms.launch(need.toTypedArray())
+        }
     }
 
     fun importGpx(uri: Uri) {
