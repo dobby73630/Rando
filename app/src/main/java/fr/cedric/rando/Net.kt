@@ -256,7 +256,9 @@ object SearchIndex {
         "drinking_water" to "Point d'eau", "shelter" to "Abri", "bus_station" to "Gare routière", "museum" to "Musée",
     )
 
-    private fun kind(t: JSONObject): String? = when {
+    private fun kind(t: JSONObject): String? = kindOrNull(t)
+
+    private fun kindOrNull(t: JSONObject): String? = when {
         t.has("highway") -> when (t.optString("highway")) {
             "path", "footway", "track", "bridleway", "steps", "cycleway", "pedestrian" -> "Chemin"
             "bus_stop" -> "Arrêt de bus"
@@ -264,7 +266,7 @@ object SearchIndex {
         }
         t.has("place") -> "Lieu-dit / village"
         t.optString("natural") == "peak" -> "Sommet"
-        t.has("amenity") -> amenity[t.optString("amenity")] ?: return null
+        t.has("amenity") -> amenity[t.optString("amenity")]
         t.has("tourism") -> when (t.optString("tourism")) {
             "hotel", "guest_house", "hostel", "chalet" -> "Hébergement"; "camp_site" -> "Camping"
             "alpine_hut", "wilderness_hut" -> "Refuge"; "viewpoint" -> "Point de vue"; "museum" -> "Musée"
