@@ -25,6 +25,12 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.wear.ongoing.OngoingActivity
 import androidx.wear.ongoing.Status
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.cos
 import kotlin.math.sqrt
@@ -287,13 +293,49 @@ class NavService : Service(), LocationListener {
 
         lm = getSystemService(LocationManager::class.java)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-            lm.removeUpdates(this)
+            startUpdates()
+        }
+        return START_STICKY
+    }
+
+    private var fused: FusedLocationProviderClient? = null
+    private val fusedCallback = object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) {
+            result.lastLocation?.let { onLocationChanged(it) }
+        }
+    }
+
+    /**
+     * Position « fusionnée » de Google : quand la montre est reliée au téléphone,
+     * Wear OS utilise directement la position du téléphone (instantanée) ; sinon
+     * le GPS de la montre, aidé par l'AGPS. Repli sur le GPS brut si indisponible.
+     */
+    @SuppressLint("MissingPermission")
+    private fun startUpdates() {
+        lm.removeUpdates(this)
+        fused?.removeLocationUpdates(fusedCallback)
+        try {
+            val client = LocationServices.getFusedLocationProviderClient(this)
+            fused = client
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
+                .setMinUpdateIntervalMillis(1000L)
+                .setWaitForAccurateLocation(false)
+                .build()
+            client.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
+            // position immédiate si une récente existe (téléphone ou montre)
+            client.lastLocation.addOnSuccessListener { l ->
+                if (l != null && System.currentTimeMillis() - l.time < 120_000 && Nav.fix.value == null) onLocationChanged(l)
+            }
+            client.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).addOnSuccessListener { l ->
+                if (l != null && Nav.fix.value == null) onLocationChanged(l)
+            }
+        } catch (e: Exception) {
+            fused = null
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper())
             lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let {
                 if (System.currentTimeMillis() - it.time < 120_000) onLocationChanged(it)
             }
         }
-        return START_STICKY
     }
 
     override fun onLocationChanged(location: Location) {
@@ -319,6 +361,7 @@ class NavService : Service(), LocationListener {
 
     override fun onDestroy() {
         if (::lm.isInitialized) lm.removeUpdates(this)
+        fused?.removeLocationUpdates(fusedCallback)
         super.onDestroy()
     }
 
