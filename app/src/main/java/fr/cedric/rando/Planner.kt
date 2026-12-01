@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -179,7 +181,7 @@ fun PlannerScreen(
     Column(Modifier.fillMaxSize()) {
         // ---- barre du haut ----
         Surface(color = Green) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text("←", color = Color.White, fontSize = 22.sp) }
                 Column(Modifier.weight(1f)) {
                     Text(name.ifBlank { if (initial == null) "Nouvel itinéraire" else "Itinéraire" }, color = Color.White, fontWeight = FontWeight.Bold)
@@ -254,7 +256,7 @@ fun PlannerScreen(
 
         // ---- outils ----
         Surface(shadowElevation = 6.dp) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp)) {
                 if (editable) {
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         TextButton(onClick = { undo() }) { Text("↶ Annuler") }
