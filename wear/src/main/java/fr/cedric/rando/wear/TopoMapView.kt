@@ -45,6 +45,12 @@ class TopoMapView(context: Context) : View(context) {
     private var routeX = DoubleArray(0)
     private var routeY = DoubleArray(0)
     private var homeArmedUntil = 0L
+    /** Page de données plein écran (temps, cardio, altitude…). */
+    private var dataPage = false
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF9E9E9E.toInt(); textSize = 20f; textAlign = Paint.Align.CENTER }
+    private val value = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = 40f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+    private val heartPaint = Paint(value).apply { color = 0xFFFF4D5E.toInt() }
+    private val sepPaint = Paint().apply { color = 0xFF333333.toInt(); strokeWidth = 2f }
     private var flash: String? = null
     private var flashUntil = 0L
 
@@ -192,6 +198,7 @@ class TopoMapView(context: Context) : View(context) {
     // ---- dessin ----
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
+        if (dataPage && !planning) { drawDataPage(c, w, h); return }
         c.drawColor(if (ambient) 0xFF000000.toInt() else bg)
         mapBearing = if (headingUp) (heading() ?: mapBearing) else 0f
         val s = scale
@@ -396,6 +403,46 @@ class TopoMapView(context: Context) : View(context) {
         c.restore()
     }
 
+    // un seul rafraîchissement par seconde pour le chrono, quel que soit le nombre de dessins
+    private val ticker = Runnable { invalidate() }
+    private fun scheduleTick() { main.removeCallbacks(ticker); main.postDelayed(ticker, 1000) }
+
+    private fun fmtDuration(ms: Long): String {
+        val t = ms / 1000
+        return if (t >= 3600) String.format(Locale.FRANCE, "%d:%02d:%02d", t / 3600, (t % 3600) / 60, t % 60)
+        else String.format(Locale.FRANCE, "%d:%02d", t / 60, t % 60)
+    }
+
+    private fun drawDataPage(c: Canvas, w: Float, h: Float) {
+        c.drawColor(0xFF000000.toInt())
+        val st = Nav.stats.value
+        val p = Nav.progress.value
+        c.drawText(timeFmt.format(Date()), w / 2, 44f, label)
+        val avg = st.avgSpeed
+        val eta = if (p != null && avg > 0.2) timeFmt.format(Date(System.currentTimeMillis() + (p.totalRemaining / avg * 1000).toLong())) else "--:--"
+        val fields = listOf(
+            "Temps" to fmtDuration(st.elapsedMs),
+            "♥ bpm" to (if (st.bpmFresh) st.bpm.toString() else "--"),
+            "Distance" to Geo.fmtKm(st.walked),
+            "Altitude" to (st.altitude?.let { "${it.toInt()} m" } ?: "--"),
+            "D+ fait" to "${st.ascent.toInt()} m",
+            "D- fait" to "${st.descent.toInt()} m",
+            "Moy. km/h" to (if (avg > 0) String.format(Locale.FRANCE, "%.1f", avg * 3.6) else "--"),
+            (if (p != null) "Arrivée" else "En mouvement") to (if (p != null) eta else fmtDuration(st.movingMs)),
+        )
+        val top = h * 0.13f; val rowH = h * 0.18f
+        for (i in fields.indices) {
+            val row = i / 2; val col = i % 2
+            val x = if (col == 0) w * 0.31f else w * 0.69f
+            val y = top + row * rowH
+            c.drawText(fields[i].first, x, y + 22f, label)
+            c.drawText(fields[i].second, x, y + 64f, if (i == 1 && st.bpmFresh) heartPaint else value)
+        }
+        c.drawLine(w / 2, top + 10f, w / 2, top + rowH * 4 - 10f, sepPaint)
+        if (st.maxBpm > 0) c.drawText("♥ moy ${st.avgBpm} · max ${st.maxBpm}", w / 2, h - 38f, label)
+        if (!ambient) scheduleTick()
+    }
+
     private fun drawHud(c: Canvas, w: Float, h: Float) {
         val p = Nav.progress.value
         val f = Nav.fix.value
@@ -458,12 +505,18 @@ class TopoMapView(context: Context) : View(context) {
         }
 
         // altitude GPS en bas
-        val alt = f?.altitude
-        if (!controlsVisible && alt != null && !ambient) {
-            val t = "${alt.toInt()} m"
+        val st = Nav.stats.value
+        val alt = st.altitude ?: f?.altitude
+        if (!controlsVisible && !ambient) {
+            val t = buildString {
+                if (st.bpmFresh) append("♥ ").append(st.bpm).append("   ")
+                append(fmtDuration(st.elapsedMs))
+                if (alt != null) append("   ").append(alt.toInt()).append(" m")
+            }
             val tw = smallText.measureText(t) + 24f
             c.drawRoundRect(RectF(cxs - tw / 2, h - 70f, cxs + tw / 2, h - 38f), 16f, 16f, pill)
             c.drawText(t, cxs, h - 46f, smallText)
+            scheduleTick()
         }
 
         if (controlsVisible && !ambient) {
@@ -478,6 +531,7 @@ class TopoMapView(context: Context) : View(context) {
                     "zin" -> "+"
                     "zout" -> "−"
                     "plan" -> "✎"
+                    "data" -> "♥"
                     "pquit" -> "✕"
                     "undo" -> "↶"
                     "pmode" -> if (planTrails) "S" else "—"
@@ -505,7 +559,8 @@ class TopoMapView(context: Context) : View(context) {
             Btn("ok", w * 0.73f, h * 0.79f, r),
         )
         val list = mutableListOf(
-            Btn("quit", w / 2, h * 0.14f, r),
+            Btn("quit", w / 2, h * 0.12f, r),
+            Btn("data", w / 2, h * 0.31f, r),
             Btn("home", w * 0.28f, h * 0.24f, r),
             Btn("plan", w * 0.72f, h * 0.24f, r),
             Btn("zin", w * 0.86f, h * 0.5f, r),
@@ -526,6 +581,7 @@ class TopoMapView(context: Context) : View(context) {
             "zout" -> zoomBy(-1.0)
             "quit" -> onQuit?.invoke()
             "plan" -> startPlanning()
+            "data" -> { dataPage = true; controlsUntil = 0; invalidate(); return }
             "pquit" -> { planning = false; planWps.clear(); planSegs.clear(); controlsUntil = 0; say("Planification annulée"); return }
             "undo" -> planUndo()
             "pmode" -> { planTrails = !planTrails; say(if (planTrails) "Suivre les sentiers" else "Ligne droite") }
@@ -557,6 +613,7 @@ class TopoMapView(context: Context) : View(context) {
         override fun onDown(e: MotionEvent) = true
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (dataPage) return true
             follow = false
             // le déplacement à l'écran est tourné de l'angle de la carte
             val a = Math.toRadians(mapBearing.toDouble())
@@ -567,7 +624,16 @@ class TopoMapView(context: Context) : View(context) {
             return true
         }
 
+        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            // glisser vers le haut depuis le bas de l'écran : page de données
+            if (!planning && e1 != null && e1.y > height * 0.75f && vy < -1500 && kotlin.math.abs(vy) > kotlin.math.abs(vx)) {
+                dataPage = true; invalidate(); return true
+            }
+            return false
+        }
+
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (dataPage) { dataPage = false; invalidate(); return true }
             if (controlsVisible) {
                 val hit = buttons(width.toFloat(), height.toFloat())
                     .firstOrNull { hypot(e.x - it.x, e.y - it.y) <= it.r * 1.25f }

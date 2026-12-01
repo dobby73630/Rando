@@ -59,6 +59,25 @@ data class Progress(
     val arrived: Boolean,
 )
 
+data class Stats(
+    val start: Long = System.currentTimeMillis(),
+    val movingMs: Long = 0,
+    val walked: Double = 0.0,
+    val ascent: Double = 0.0,
+    val descent: Double = 0.0,
+    val altitude: Double? = null,
+    val speed: Double = 0.0,       // m/s
+    val bpm: Int = 0,
+    val avgBpm: Int = 0,
+    val maxBpm: Int = 0,
+    val bpmTime: Long = 0,
+) {
+    val elapsedMs get() = System.currentTimeMillis() - start
+    /** Vitesse moyenne en mouvement (m/s). */
+    val avgSpeed get() = if (movingMs > 60_000) walked / (movingMs / 1000.0) else 0.0
+    val bpmFresh get() = bpm > 0 && System.currentTimeMillis() - bpmTime < 15_000
+}
+
 /** Tracé suivi, avec tout ce qu'il faut pré-calculé (distances, D+/D-, pentes, étapes). */
 class ActiveRoute(val pts: List<TP>, val isReturn: Boolean = false) {
     val n = pts.size
@@ -170,6 +189,76 @@ object Nav {
         return true
     }
 
+    // ---------- statistiques de la sortie ----------
+    val stats = MutableStateFlow(Stats())
+    private var lastStatFix: NavFix? = null
+    private var altRef = Double.NaN
+    private var baroAlt = Double.NaN     // altitude barométrique brute (atmosphère standard)
+    private var baroOffset = Double.NaN  // correction calée sur le tracé ou le GPS
+    private var hrSum = 0L
+    private var hrCount = 0
+
+    fun resetStats() {
+        stats.value = Stats(start = System.currentTimeMillis())
+        lastStatFix = null; altRef = Double.NaN; baroOffset = Double.NaN; hrSum = 0; hrCount = 0
+    }
+
+    fun onHeartRate(bpm: Int) {
+        hrSum += bpm; hrCount++
+        val s = stats.value
+        stats.value = s.copy(bpm = bpm, avgBpm = (hrSum / hrCount).toInt(), maxBpm = maxOf(s.maxBpm, bpm), bpmTime = System.currentTimeMillis())
+    }
+
+    fun onPressure(hPa: Float) {
+        baroAlt = android.hardware.SensorManager.getAltitude(android.hardware.SensorManager.PRESSURE_STANDARD_ATMOSPHERE, hPa).toDouble()
+        val off = baroOffset
+        if (!off.isNaN()) updateAltitude(baroAlt + off)
+    }
+
+    /** Altitude de référence au point où l'on est : celle du tracé (fiable) si on est dessus. */
+    private fun referenceAltitude(f: NavFix, p: Progress?): Double? {
+        val r = route.value
+        if (r != null && p != null && p.offRoute < 30) {
+            val a = r.pts[p.index].ele; val b = r.pts[p.index + 1].ele
+            if (!a.isNaN() && !b.isNaN()) return a + (b - a) * p.t
+        }
+        return if (f.altitude != null && f.accuracy < 15) f.altitude else null
+    }
+
+    private fun updateAltitude(alt: Double) {
+        val s = stats.value
+        var up = s.ascent; var down = s.descent
+        if (altRef.isNaN()) altRef = alt
+        else if (alt - altRef >= 3) { up += alt - altRef; altRef = alt }
+        else if (altRef - alt >= 3) { down += altRef - alt; altRef = alt }
+        stats.value = s.copy(altitude = alt, ascent = up, descent = down)
+    }
+
+    private fun updateStats(f: NavFix, p: Progress?) {
+        // altitude : baromètre recalé en douceur, sinon GPS
+        val ref = referenceAltitude(f, p)
+        if (!baroAlt.isNaN()) {
+            if (ref != null) baroOffset = if (baroOffset.isNaN()) ref - baroAlt else baroOffset + (ref - baroAlt - baroOffset) * 0.05
+            if (!baroOffset.isNaN()) updateAltitude(baroAlt + baroOffset)
+        } else if (f.altitude != null) updateAltitude(ref ?: f.altitude)
+
+        if (f.accuracy > 30) return
+        val last = lastStatFix
+        lastStatFix = f
+        if (last == null) return
+        val d = Geo.dist(last.lat, last.lon, f.lat, f.lon)
+        val dt = (f.time - last.time).coerceIn(0, 60_000)
+        val s = stats.value
+        val v = if (dt > 0) d / (dt / 1000.0) else 0.0
+        val moving = v > 0.4 && v < 15
+        if (d < 3 && !moving) { lastStatFix = last; return } // immobile : on garde le point de référence
+        stats.value = s.copy(
+            walked = s.walked + if (moving) d else 0.0,
+            movingMs = s.movingMs + if (moving) dt else 0L,
+            speed = if (moving) v else 0.0,
+        )
+    }
+
     fun clear() {
         packId = null; original = null
         route.value = null; fix.value = null; progress.value = null
@@ -201,6 +290,7 @@ object Nav {
             lastLeg = p.leg
             off = p.isOff
         }
+        updateStats(f, progress.value)
         tick.value = tick.value + 1
         return alert
     }
@@ -258,7 +348,41 @@ object Nav {
 }
 
 /** Service GPS au premier plan : continue de suivre (et de vibrer) écran éteint. */
-class NavService : Service(), LocationListener {
+class NavService : Service(), LocationListener, android.hardware.SensorEventListener {
+    private var sensors: android.hardware.SensorManager? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        Nav.resetStats()
+    }
+
+    private fun startSensors() {
+        val sm = getSystemService(android.hardware.SensorManager::class.java) ?: return
+        sensors = sm
+        sm.unregisterListener(this)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED) {
+            sm.getDefaultSensor(android.hardware.Sensor.TYPE_HEART_RATE)?.let {
+                sm.registerListener(this, it, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        }
+        sm.getDefaultSensor(android.hardware.Sensor.TYPE_PRESSURE)?.let {
+            sm.registerListener(this, it, 1_000_000)
+        }
+    }
+
+    override fun onSensorChanged(e: android.hardware.SensorEvent) {
+        when (e.sensor.type) {
+            android.hardware.Sensor.TYPE_HEART_RATE -> {
+                val v = e.values.firstOrNull()?.toInt() ?: return
+                if (v in 30..230 && e.accuracy != android.hardware.SensorManager.SENSOR_STATUS_UNRELIABLE &&
+                    e.accuracy != android.hardware.SensorManager.SENSOR_STATUS_NO_CONTACT) Nav.onHeartRate(v)
+            }
+            android.hardware.Sensor.TYPE_PRESSURE -> e.values.firstOrNull()?.let { Nav.onPressure(it) }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
+
     private lateinit var lm: LocationManager
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -288,8 +412,9 @@ class NavService : Service(), LocationListener {
         val notif: Notification = nb.build()
         ServiceCompat.startForeground(
             this, NOTIF_ID, notif,
-            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0,
+            fgsTypes(),
         )
+        startSensors()
 
         lm = getSystemService(LocationManager::class.java)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
@@ -353,6 +478,15 @@ class NavService : Service(), LocationListener {
     override fun onProviderEnabled(provider: String) {}
     override fun onProviderDisabled(provider: String) {}
 
+    private fun fgsTypes(): Int {
+        if (Build.VERSION.SDK_INT < 29) return 0
+        var t = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        if (Build.VERSION.SDK_INT >= 34 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) == PackageManager.PERMISSION_GRANTED
+        ) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+        return t
+    }
+
     private fun vibrate(pattern: LongArray) {
         val v: Vibrator = if (Build.VERSION.SDK_INT >= 31) getSystemService(VibratorManager::class.java).defaultVibrator
         else @Suppress("DEPRECATION") getSystemService(Vibrator::class.java)
@@ -362,6 +496,7 @@ class NavService : Service(), LocationListener {
     override fun onDestroy() {
         if (::lm.isInitialized) lm.removeUpdates(this)
         fused?.removeLocationUpdates(fusedCallback)
+        sensors?.unregisterListener(this)
         super.onDestroy()
     }
 
