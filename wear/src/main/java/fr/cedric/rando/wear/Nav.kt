@@ -194,6 +194,14 @@ object Nav {
         return TP(f.lat, f.lon, f.altitude ?: Double.NaN) to j.coerceAtMost(r.n - 1)
     }
 
+    /** Nouvel itinéraire vers une destination (recherche d'adresse). */
+    fun goTo(pts: List<TP>, label: String) {
+        val nr = ActiveRoute(pts)
+        original = nr
+        activate(nr)
+        say(label)
+    }
+
     /** Remplace la portion devant nous par le chemin recalculé (on garde ce qui est derrière). */
     fun applyReroute(path: List<TP>, targetIdx: Int) {
         val r = route.value ?: return

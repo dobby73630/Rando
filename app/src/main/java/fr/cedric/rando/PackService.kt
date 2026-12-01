@@ -109,6 +109,7 @@ class PackService : Service() {
                 if (req.resume) update("Reprise…", null)
                 val dir = PackBuilder.build(this@PackService, req) { p ->
                     if (p is PackProgress.Download) update("Téléchargement ${p.layer.label} : ${p.done}/${p.total}", p.done.toFloat() / p.total)
+                    if (p is PackProgress.Status) update(p.text, p.pct)
                 }
                 update("Envoi à la montre…", 0f)
                 val ok = PackBuilder.send(this@PackService, req.id, dir, req.wifi, req.resume) { p ->

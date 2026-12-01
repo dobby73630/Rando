@@ -45,6 +45,14 @@ class TopoMapView(context: Context) : View(context) {
     private var routeX = DoubleArray(0)
     private var routeY = DoubleArray(0)
     private var homeArmedUntil = 0L
+    /** Écran « Terminer la rando ? » */
+    private var confirmStop = false
+    /** Destination choisie par la recherche (nom, lat, lon). */
+    var target: Triple<String, Double, Double>? = null
+        set(v) { field = v; invalidate() }
+    var onSearch: (() -> Unit)? = null
+    private val redBtn = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFC92A2A.toInt() }
+    private val greenBtn = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F9E44.toInt() }
     private var pois: List<WMark> = emptyList()
     private var lastMsg = 0L
     private val poiText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 26f; textAlign = Paint.Align.CENTER }
@@ -204,6 +212,7 @@ class TopoMapView(context: Context) : View(context) {
     // ---- dessin ----
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
+        if (confirmStop) { drawConfirmStop(c, w, h); return }
         if (dataPage && !planning) { drawDataPage(c, w, h); return }
         c.drawColor(if (ambient) 0xFF000000.toInt() else bg)
         mapBearing = if (headingUp) (heading() ?: mapBearing) else 0f
@@ -290,6 +299,12 @@ class TopoMapView(context: Context) : View(context) {
             c.save(); c.translate(x, y); c.rotate(mapBearing)
             c.drawCircle(0f, 0f, 18f, poiBg)
             c.drawText(m.icon, 0f, 9f, poiText)
+            c.restore()
+        }
+        target?.let { (_, la, lo) ->
+            val x = ((wx(lo) - cx) * s).toFloat(); val y = ((wy(la) - cy) * s).toFloat()
+            c.save(); c.translate(x, y); c.rotate(mapBearing)
+            c.drawCircle(0f, -22f, 20f, poiBg); c.drawText("🏁", 0f, -13f, poiText)
             c.restore()
         }
         val r = Nav.route.value ?: return
@@ -427,6 +442,24 @@ class TopoMapView(context: Context) : View(context) {
         else String.format(Locale.FRANCE, "%d:%02d", t / 60, t % 60)
     }
 
+    private fun stopButtons(w: Float, h: Float) = listOf(
+        Btn("go", w * 0.30f, h * 0.68f, w * 0.13f),
+        Btn("end", w * 0.70f, h * 0.68f, w * 0.13f),
+    )
+
+    private fun drawConfirmStop(c: Canvas, w: Float, h: Float) {
+        c.drawColor(0xFF000000.toInt())
+        val st = Nav.stats.value
+        c.drawText("Terminer la rando ?", w / 2, h * 0.27f, text)
+        c.drawText("${Geo.fmtKm(st.walked)} · ${fmtDuration(st.elapsedMs)} · ↗ ${st.ascent.toInt()} m", w / 2, h * 0.38f, smallText)
+        c.drawText("Elle sera enregistrée.", w / 2, h * 0.46f, label)
+        val (go, end) = stopButtons(w, h)
+        c.drawCircle(go.x, go.y, go.r, greenBtn); c.drawText("▶", go.x, go.y + 12f, text)
+        c.drawCircle(end.x, end.y, end.r, redBtn); c.drawText("■", end.x, end.y + 12f, text)
+        c.drawText("Continuer", go.x, go.y + go.r + 30f, label)
+        c.drawText("Terminer", end.x, end.y + end.r + 30f, label)
+    }
+
     private fun drawDataPage(c: Canvas, w: Float, h: Float) {
         c.drawColor(0xFF000000.toInt())
         val st = Nav.stats.value
@@ -453,7 +486,10 @@ class TopoMapView(context: Context) : View(context) {
             c.drawText(fields[i].second, x, y + 64f, if (i == 1 && st.bpmFresh) heartPaint else value)
         }
         c.drawLine(w / 2, top + 10f, w / 2, top + rowH * 4 - 10f, sepPaint)
-        if (st.maxBpm > 0) c.drawText("♥ moy ${st.avgBpm} · max ${st.maxBpm}", w / 2, h - 38f, label)
+        if (st.maxBpm > 0) c.drawText("♥ moy ${st.avgBpm} · max ${st.maxBpm}", w / 2, h * 0.84f, label)
+        val tw = smallText.measureText("■ Terminer") + 30f
+        c.drawRoundRect(RectF(w / 2 - tw / 2, h * 0.87f, w / 2 + tw / 2, h * 0.87f + 38f), 19f, 19f, redBtn)
+        c.drawText("■ Terminer", w / 2, h * 0.87f + 27f, smallText)
         if (!ambient) scheduleTick()
     }
 
@@ -541,6 +577,8 @@ class TopoMapView(context: Context) : View(context) {
                     "orient" -> if (headingUp) "▲" else "N"
                     "layer" -> layers.getOrNull(layerIdx)?.first?.key?.uppercase() ?: "-"
                     "quit" -> "✕"
+                    "stop" -> "■"
+                    "search" -> "🔍"
                     "home" -> if (Nav.returning) "⌂✕" else "⌂"
                     "zin" -> "+"
                     "zout" -> "−"
@@ -560,6 +598,9 @@ class TopoMapView(context: Context) : View(context) {
         }
     }
 
+    /** Bouton retour : affiche (ou ferme) l'écran « Terminer la rando ? ». */
+    fun toggleStop() { confirmStop = !confirmStop; invalidate() }
+
     fun say(msg: String) { flash = msg; flashUntil = System.currentTimeMillis() + 3000; invalidate() }
 
     private fun buttons(w: Float, h: Float): List<Btn> {
@@ -573,12 +614,11 @@ class TopoMapView(context: Context) : View(context) {
             Btn("ok", w * 0.73f, h * 0.79f, r),
         )
         val list = mutableListOf(
-            Btn("quit", w / 2, h * 0.12f, r),
+            Btn("stop", w / 2, h * 0.12f, r),
             Btn("data", w / 2, h * 0.31f, r),
             Btn("home", w * 0.28f, h * 0.24f, r),
             Btn("plan", w * 0.72f, h * 0.24f, r),
-            Btn("zin", w * 0.86f, h * 0.5f, r),
-            Btn("zout", w * 0.14f, h * 0.5f, r),
+            Btn("search", w * 0.14f, h * 0.5f, r),
             Btn("center", w * 0.30f, h * 0.80f, r),
             Btn("orient", w * 0.5f, h * 0.88f, r),
         )
@@ -594,6 +634,8 @@ class TopoMapView(context: Context) : View(context) {
             "zin" -> zoomBy(1.0)
             "zout" -> zoomBy(-1.0)
             "quit" -> onQuit?.invoke()
+            "stop" -> { confirmStop = true; controlsUntil = 0; invalidate(); return }
+            "search" -> { controlsUntil = 0; onSearch?.invoke(); return }
             "plan" -> startPlanning()
             "data" -> { dataPage = true; controlsUntil = 0; invalidate(); return }
             "pquit" -> { planning = false; planWps.clear(); planSegs.clear(); controlsUntil = 0; say("Planification annulée"); return }
@@ -647,7 +689,19 @@ class TopoMapView(context: Context) : View(context) {
         }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            if (dataPage) { dataPage = false; invalidate(); return true }
+            if (confirmStop) {
+                val hit = stopButtons(width.toFloat(), height.toFloat()).firstOrNull { hypot(e.x - it.x, e.y - it.y) <= it.r * 1.2f }
+                when (hit?.id) {
+                    "go" -> { confirmStop = false; invalidate() }
+                    "end" -> { confirmStop = false; onQuit?.invoke() }
+                }
+                return true
+            }
+            if (dataPage) {
+                // bouton « Terminer » en bas de la page de données
+                if (e.y > height * 0.86f) { dataPage = false; confirmStop = true; invalidate(); return true }
+                dataPage = false; invalidate(); return true
+            }
             if (controlsVisible) {
                 val hit = buttons(width.toFloat(), height.toFloat())
                     .firstOrNull { hypot(e.x - it.x, e.y - it.y) <= it.r * 1.25f }

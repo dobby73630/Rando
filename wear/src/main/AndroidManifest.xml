@@ -51,6 +51,11 @@
             android:launchMode="singleTask"
             android:theme="@style/MapTheme" />
 
+        <activity
+            android:name=".SearchActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault" />
+
         <service
             android:name=".NavService"
             android:exported="false"

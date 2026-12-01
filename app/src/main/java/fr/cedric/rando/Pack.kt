@@ -177,6 +177,14 @@ object PackBuilder {
             near.take(300).forEach { marks.put(it.toJson()) }
         }
         meta.put("pois", marks)
+        // index de recherche (rues, lieux…) pour chercher une adresse sur la montre, hors ligne
+        if (box != null) runCatching {
+            onProgress(PackProgress.Status("Index des rues et lieux…", null))
+            SearchIndex.build(box)?.let { idx ->
+                File(dir, "search.json").writeText(idx.toString())
+                meta.put("search", "search.json")
+            }
+        }
         File(dir, "meta.json").writeText(meta.toString())
         dir
     }

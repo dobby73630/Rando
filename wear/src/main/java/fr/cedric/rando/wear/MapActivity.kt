@@ -6,6 +6,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.content.Intent
 import android.os.Bundle
 import android.view.MotionEvent
 import android.widget.Toast
@@ -25,6 +26,27 @@ class MapActivity : ComponentActivity(), SensorEventListener {
     private var smoothed: Float? = null
     private var lastBack = 0L
     private var hikeName = "Rando"
+
+    /** Résultat de la recherche : on y va (chemin calculé si réseau, sinon ligne droite). */
+    private val searchLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { res ->
+        val d = res.data ?: return@registerForActivityResult
+        if (res.resultCode != RESULT_OK) return@registerForActivityResult
+        val name = d.getStringExtra("name") ?: "Destination"
+        val dest = TP(d.getDoubleExtra("lat", 0.0), d.getDoubleExtra("lon", 0.0))
+        map.target = Triple(name, dest.lat, dest.lon)
+        val f = Nav.fix.value
+        if (f == null) { map.say("Position GPS en attente"); return@registerForActivityResult }
+        val here = TP(f.lat, f.lon)
+        map.say("Calcul vers $name…")
+        Thread {
+            val path = runCatching { WearRouter.route(here, dest) }.getOrNull()
+            runOnUiThread {
+                if (path != null) Nav.goTo(path, "Itinéraire vers $name")
+                else Nav.goTo(listOf(here, dest), "Pas de réseau : direction à vol d'oiseau")
+                map.recenter()
+            }
+        }.start()
+    }
 
     private val ambient = AmbientLifecycleObserver(this, object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) { map.ambient = true }
@@ -77,13 +99,13 @@ class MapActivity : ComponentActivity(), SensorEventListener {
         }
 
         // Bouton retour : double appui pour quitter (évite d'arrêter le suivi par erreur)
+        // Bouton retour : écran « Terminer la rando ? » (évite d'arrêter le suivi par erreur)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                val now = System.currentTimeMillis()
-                if (now - lastBack < 2000) finish()
-                else { lastBack = now; Toast.makeText(this@MapActivity, "Encore une fois pour quitter", Toast.LENGTH_SHORT).show() }
-            }
+            override fun handleOnBackPressed() { map.toggleStop() }
         })
+        map.onSearch = {
+            searchLauncher.launch(Intent(this, SearchActivity::class.java).putExtra("file", pack.searchFile?.path))
+        }
         sensors = getSystemService(SensorManager::class.java)
     }
 

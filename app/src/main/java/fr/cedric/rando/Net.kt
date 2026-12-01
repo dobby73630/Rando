@@ -245,3 +245,70 @@ object Pois {
         }
     }
 }
+
+/** Index de recherche hors ligne (rues, chemins, lieux, commerces…) envoyé avec la carte. */
+object SearchIndex {
+    private val amenity = mapOf(
+        "restaurant" to "Restaurant", "cafe" to "Café", "bar" to "Bar", "pub" to "Bar", "fast_food" to "Restauration rapide",
+        "toilets" to "Toilettes", "pharmacy" to "Pharmacie", "hospital" to "Hôpital", "doctors" to "Médecin",
+        "townhall" to "Mairie", "post_office" to "Poste", "bank" to "Banque", "atm" to "Distributeur", "fuel" to "Station-service",
+        "parking" to "Parking", "place_of_worship" to "Église / culte", "school" to "École", "library" to "Bibliothèque",
+        "drinking_water" to "Point d'eau", "shelter" to "Abri", "bus_station" to "Gare routière", "museum" to "Musée",
+    )
+
+    private fun kind(t: JSONObject): String? = when {
+        t.has("highway") -> when (t.optString("highway")) {
+            "path", "footway", "track", "bridleway", "steps", "cycleway", "pedestrian" -> "Chemin"
+            "bus_stop" -> "Arrêt de bus"
+            else -> "Rue"
+        }
+        t.has("place") -> "Lieu-dit / village"
+        t.optString("natural") == "peak" -> "Sommet"
+        t.has("amenity") -> amenity[t.optString("amenity")] ?: return null
+        t.has("tourism") -> when (t.optString("tourism")) {
+            "hotel", "guest_house", "hostel", "chalet" -> "Hébergement"; "camp_site" -> "Camping"
+            "alpine_hut", "wilderness_hut" -> "Refuge"; "viewpoint" -> "Point de vue"; "museum" -> "Musée"
+            "attraction", "artwork" -> "À voir"; "information" -> "Information"; else -> "Tourisme"
+        }
+        t.has("shop") -> when (t.optString("shop")) {
+            "bakery" -> "Boulangerie"; "supermarket", "convenience" -> "Alimentation"; "butcher" -> "Boucherie"
+            else -> "Commerce"
+        }
+        t.has("historic") -> "Patrimoine"
+        else -> null
+    }
+
+    /** Retourne un tableau JSON [[nom, lat, lon, type], …] ou null si indisponible. */
+    suspend fun build(b: BBox): org.json.JSONArray? = withContext(Dispatchers.IO) {
+        val bb = String.format(java.util.Locale.US, "%.5f,%.5f,%.5f,%.5f", b.south, b.west, b.north, b.east)
+        val q = "[out:json][timeout:90][maxsize:67108864];(" +
+            "way[\"highway\"][\"name\"]($bb);node[\"place\"][\"name\"]($bb);node[\"natural\"=\"peak\"][\"name\"]($bb);" +
+            "node[\"amenity\"][\"name\"]($bb);node[\"tourism\"][\"name\"]($bb);node[\"shop\"][\"name\"]($bb);" +
+            "node[\"historic\"][\"name\"]($bb););out center tags qt;"
+        val bytes = Http.getBytes("https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(q, "UTF-8"), 120_000)
+            ?: return@withContext null
+        val els = runCatching { JSONObject(String(bytes)).getJSONArray("elements") }.getOrNull() ?: return@withContext null
+        // une même rue est découpée en plusieurs tronçons : on n'en garde qu'un tous les 400 m
+        val kept = HashMap<String, MutableList<Pair<Double, Double>>>()
+        val out = org.json.JSONArray()
+        for (i in 0 until els.length()) {
+            val e = els.getJSONObject(i)
+            val t = e.optJSONObject("tags") ?: continue
+            val name = t.optString("name").trim()
+            if (name.isEmpty()) continue
+            val k = kind(t) ?: continue
+            val c = e.optJSONObject("center")
+            val lat = c?.optDouble("lat") ?: e.optDouble("lat", Double.NaN)
+            val lon = c?.optDouble("lon") ?: e.optDouble("lon", Double.NaN)
+            if (lat.isNaN() || lon.isNaN()) continue
+            val key = name.lowercase() + "|" + k
+            val list = kept.getOrPut(key) { mutableListOf() }
+            if (list.any { Geo.dist(it.first, it.second, lat, lon) < 400 }) continue
+            list.add(lat to lon)
+            out.put(org.json.JSONArray().apply {
+                put(name); put(Math.round(lat * 1e5) / 1e5); put(Math.round(lon * 1e5) / 1e5); put(k)
+            })
+        }
+        out
+    }
+}
