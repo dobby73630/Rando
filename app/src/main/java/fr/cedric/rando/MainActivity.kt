@@ -10,6 +10,25 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -60,8 +79,7 @@ sealed class Screen {
 /** Ce qu'on veut envoyer à la montre : un itinéraire, ou une zone sans tracé. */
 data class SendTarget(val name: String, val route: Route?, val zone: BBox?)
 
-val Green = Color(0xFF2F5D3A)
-val Magenta = Color(0xFFE0218A)
+val Green = Forest
 
 class MainActivity : ComponentActivity() {
     private val importUri = mutableStateOf<Uri?>(null)
@@ -72,9 +90,7 @@ class MainActivity : ComponentActivity() {
         Configuration.getInstance().userAgentValue = USER_AGENT
         handleIntent(intent)
         setContent {
-            MaterialTheme(colorScheme = lightColorScheme(primary = Green, secondary = Magenta)) {
-                App(RouteStore(this), importUri)
-            }
+            RandoTheme { App(RouteStore(this), importUri) }
         }
     }
 
@@ -172,74 +188,84 @@ fun HomeScreen(
     onRename: (Route, String) -> Unit,
 ) {
     val job by PackJob.state.collectAsState()
-    var tab by remember { mutableStateOf(0) }
+    val sharing by LiveShare.active.collectAsState()
+    var tab by rememberSaveable { mutableStateOf(0) }
     var toRename by remember { mutableStateOf<Route?>(null) }
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onImport) }
     var toDelete by remember { mutableStateOf<Route?>(null) }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Carte Rando") },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Green, titleContentColor = Color.White),
+                title = {
+                    Column {
+                        Text("Carte Rando", fontWeight = FontWeight.Bold)
+                        Text(
+                            when (tab) { 0 -> "${routes.size} itinéraire(s)"; 1 -> "Historique des sorties"; else -> "Sécurité" },
+                            fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f),
+                        )
+                    }
+                },
+                actions = {
+                    if (tab == 0) TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Importer GPX", color = Color.White) }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Forest, titleContentColor = Color.White),
             )
-        }
-    ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().padding(12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onNew, modifier = Modifier.weight(1f)) { Text("Nouvel itinéraire") }
-                OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) { Text("Importer GPX") }
+        },
+        bottomBar = {
+            NavigationBar(containerColor = Color.White) {
+                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("🗺️", fontSize = 20.sp) }, label = { Text("Itinéraires") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("🥾", fontSize = 20.sp) }, label = { Text("Mes randos") })
+                NavigationBarItem(
+                    selected = tab == 2, onClick = { tab = 2 },
+                    icon = { Text(if (sharing) "📡" else "📍", fontSize = 20.sp) }, label = { Text(if (sharing) "Partage actif" else "Partage") },
+                )
             }
-            Spacer(Modifier.height(12.dp))
+        },
+        floatingActionButton = {
+            if (tab == 0) ExtendedFloatingActionButton(
+                onClick = onNew, containerColor = Forest, contentColor = Color.White,
+                icon = { Icon(Icons.Default.Add, contentDescription = null) }, text = { Text("Nouvel itinéraire") },
+            )
+        },
+    ) { pad ->
+        Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 12.dp)) {
             job?.let { j ->
-                Card(onClick = onShowJob, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
+                Spacer(Modifier.height(10.dp))
+                Card(
+                    onClick = onShowJob, modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                ) {
+                    Column(Modifier.padding(14.dp)) {
                         Text("⌚ ${j.name}", fontWeight = FontWeight.Bold)
                         Text(j.status, style = MaterialTheme.typography.bodySmall)
                         if (j.finished && j.resumable) TextButton(onClick = { PackJob.resume(ctx) }) { Text("Reprendre l'envoi") }
                         if (!j.finished) {
+                            Spacer(Modifier.height(6.dp))
                             val p = j.progress
                             if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth())
                             else LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
             }
-            TabRow(selectedTabIndex = tab) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Itinéraires") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Mes randos") })
-            }
-            Spacer(Modifier.height(8.dp))
-            if (tab == 1) HikesList(onOpen = onOpen)
-            if (tab == 0 && routes.isEmpty()) {
-                Text(
-                    "Aucun itinéraire.\n\n• « Nouvel itinéraire » : touche la carte pour poser des points, le tracé suit les sentiers.\n" +
-                        "• « Importer GPX » : ou partage un GPX depuis Visorando, IGNrando, Komoot… vers Carte Rando.\n" +
-                        "• Puis « Montre » pour envoyer le tracé et la carte topo hors ligne.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            if (tab == 0) LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(routes, key = { it.id }) { r ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                                Text(r.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { toRename = r }) { Text("✎ Renommer") }
-                            }
-                            Text(
-                                "${Geo.fmtKm(r.distance)} · D+ ${r.climb.first.toInt()} m · D- ${r.climb.second.toInt()} m" +
-                                    if (r.editable) "" else " · importé",
-                                style = MaterialTheme.typography.bodySmall,
+            Spacer(Modifier.height(10.dp))
+            when (tab) {
+                1 -> HikesList(onOpen = onOpen)
+                2 -> ShareScreen()
+                else -> {
+                    if (routes.isEmpty()) EmptyRoutes()
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(bottom = 90.dp),
+                    ) {
+                        items(routes, key = { it.id }) { r ->
+                            RouteCard(
+                                r, onOpen = { onOpen(r) }, onSend = { onSend(r) }, onRename = { toRename = r },
+                                onGpx = { shareGpx(ctx, r) }, onDelete = { toDelete = r },
                             )
-                            Row {
-                                TextButton(onClick = { onSend(r) }) { Text("⌚ Montre") }
-                                TextButton(onClick = { onOpen(r) }) { Text(if (r.editable) "Modifier" else "Voir") }
-                                TextButton(onClick = { shareGpx(ctx, r) }) { Text("GPX") }
-                                TextButton(onClick = { toDelete = r }) { Text("Suppr.", color = Color(0xFFB00020)) }
-                            }
                         }
                     }
                 }
@@ -252,7 +278,7 @@ fun HomeScreen(
         AlertDialog(
             onDismissRequest = { toRename = null },
             title = { Text("Renommer") },
-            text = { androidx.compose.material3.OutlinedTextField(value = tmp, onValueChange = { tmp = it }, singleLine = true) },
+            text = { OutlinedTextField(value = tmp, onValueChange = { tmp = it }, singleLine = true) },
             confirmButton = { TextButton(onClick = { if (tmp.isNotBlank()) onRename(r, tmp.trim()); toRename = null }) { Text("OK") } },
             dismissButton = { TextButton(onClick = { toRename = null }) { Text("Annuler") } },
         )
@@ -261,11 +287,66 @@ fun HomeScreen(
     toDelete?.let { r ->
         AlertDialog(
             onDismissRequest = { toDelete = null },
-            title = { Text("Supprimer ?") },
+            title = { Text("Supprimer cet itinéraire ?") },
             text = { Text(r.name) },
-            confirmButton = { TextButton(onClick = { onDelete(r); toDelete = null }) { Text("Supprimer") } },
+            confirmButton = { TextButton(onClick = { onDelete(r); toDelete = null }) { Text("Supprimer", color = Color(0xFFC92A2A)) } },
             dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Annuler") } },
         )
+    }
+}
+
+@Composable
+fun EmptyRoutes() {
+    Card(colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp)) {
+            Text("Prépare ta première rando", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            Text("1. « Nouvel itinéraire » : touche la carte pour poser des points, le tracé suit les sentiers.", fontSize = 14.sp)
+            Text("2. Ou « Importer GPX » (Visorando, IGNrando, Komoot…).", fontSize = 14.sp)
+            Text("3. « ⌚ Montre » : le tracé et la carte topo partent sur la montre, hors ligne.", fontSize = 14.sp)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RouteCard(r: Route, onOpen: () -> Unit, onSend: () -> Unit, onRename: () -> Unit, onGpx: () -> Unit, onDelete: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Card(
+        onClick = onOpen, modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            RouteThumbnail(r.points, Modifier.size(78.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(r.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "${Geo.fmtKm(r.distance)}  ·  ↗ ${r.climb.first.toInt()} m  ·  ⏱ ${Effort.fmt(r.hours)}",
+                    fontSize = 13.sp, color = Stone,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DifficultyBadge(r.difficulty, r.sac)
+                    if (!r.editable) { Spacer(Modifier.width(6.dp)); StatChip("📄", "GPX") }
+                    if (r.markers.isNotEmpty()) { Spacer(Modifier.width(6.dp)); StatChip("📍", "${r.markers.size}") }
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                FilledTonalButton(onClick = onSend, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("⌚") }
+                Box {
+                    TextButton(onClick = { menu = true }) { Text("⋯", fontSize = 20.sp) }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text(if (r.editable) "Modifier" else "Voir") }, onClick = { menu = false; onOpen() })
+                        DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; onRename() })
+                        DropdownMenuItem(text = { Text("Exporter le GPX") }, onClick = { menu = false; onGpx() })
+                        DropdownMenuItem(text = { Text("Supprimer", color = Color(0xFFC92A2A)) }, onClick = { menu = false; onDelete() })
+                    }
+                }
+            }
+        }
     }
 }
 

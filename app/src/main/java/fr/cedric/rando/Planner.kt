@@ -6,27 +6,43 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Point
+import android.graphics.Typeface
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,11 +56,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -59,39 +76,57 @@ import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Overlay
 import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
 import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.hypot
+import androidx.compose.foundation.Canvas as ComposeCanvas
 
-/** Dessine le tracé (magenta façon GPS de rando) et les points de passage. */
+/** Dessine le tracé (magenta en montée, bleu en descente), les points, repères et points d'intérêt. */
 class RouteOverlay : Overlay() {
     var points: List<TP> = emptyList()
     var waypoints: List<TP> = emptyList()
+    var markers: List<Marker> = emptyList()
+    var pois: List<Marker> = emptyList()
+    var selected: Int? = null
 
-    private val casing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 14f; color = 0xFFFFFFFF.toInt()
-        strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    private fun stroke(c: Int, w: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = w; color = c; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
-    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 8f; color = 0xFFE0218A.toInt()
-        strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    private val casing = stroke(0xFFFFFFFF.toInt(), 15f)
+    private val line = stroke(0xFFE0218A.toInt(), 9f)
+    private val downLine = stroke(0xFF1C7ED6.toInt(), 9f)
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+    private val ring = stroke(0xFF2F5D3A.toInt(), 5f)
+    private val selRing = stroke(0xFFFFB300.toInt(), 8f)
+    private val startFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F9E44.toInt() }
+    private val endFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF222222.toInt() }
+    private val num = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF2F5D3A.toInt(); textSize = 22f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD
     }
-    private val downLine = Paint(line).apply { color = 0xFF1C7ED6.toInt() }
+    private val emoji = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 34f; textAlign = Paint.Align.CENTER }
+    private val poiEmoji = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 26f; textAlign = Paint.Align.CENTER }
+    private val bubble = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF2FFFFFF.toInt(); setShadowLayer(4f, 0f, 1f, 0x55000000) }
     private var slope = BooleanArray(0)
     private var slopeFor: List<TP>? = null
-    private val dotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
-    private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 5f; color = 0xFF2F5D3A.toInt() }
-    private val startFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F9E44.toInt() }
-    private val endFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD9480F.toInt() }
 
     override fun draw(c: Canvas, mapView: MapView, shadow: Boolean) {
         if (shadow) return
         val pj = mapView.projection
         val pt = Point()
+        // points d'intérêt (sous le tracé)
+        if (mapView.zoomLevelDouble >= 12) pois.forEach { m ->
+            pj.toPixels(GeoPoint(m.lat, m.lon), pt)
+            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 20f, bubble)
+            c.drawText(Marker.icon(m.type), pt.x.toFloat(), pt.y + 9f, poiEmoji)
+        }
         if (points.size >= 2) {
             if (slopeFor !== points) { slope = Geo.slopeUp(points); slopeFor = points }
             val xs = FloatArray(points.size); val ys = FloatArray(points.size)
             points.forEachIndexed { i, p -> pj.toPixels(GeoPoint(p.lat, p.lon), pt); xs[i] = pt.x.toFloat(); ys[i] = pt.y.toFloat() }
             val all = Path().apply { moveTo(xs[0], ys[0]); for (i in 1 until xs.size) lineTo(xs[i], ys[i]) }
             c.drawPath(all, casing)
-            // tronçons qui montent en magenta, qui descendent en bleu
             var i = 0
             while (i < slope.size) {
                 val u = slope[i]
@@ -99,22 +134,31 @@ class RouteOverlay : Overlay() {
                 while (i < slope.size && slope[i] == u) { path.lineTo(xs[i + 1], ys[i + 1]); i++ }
                 c.drawPath(path, if (u) line else downLine)
             }
+            if (waypoints.isEmpty()) {
+                c.drawCircle(xs.first(), ys.first(), 13f, startFill)
+                c.drawCircle(xs.last(), ys.last(), 13f, endFill)
+            }
         }
         waypoints.forEachIndexed { i, p ->
             pj.toPixels(GeoPoint(p.lat, p.lon), pt)
-            val fill = when (i) { 0 -> startFill; waypoints.lastIndex -> endFill; else -> dotFill }
-            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 14f, fill)
-            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 14f, dotRing)
+            val x = pt.x.toFloat(); val y = pt.y.toFloat()
+            when (i) {
+                0 -> { c.drawCircle(x, y, 17f, fill); c.drawCircle(x, y, 13f, startFill) }
+                waypoints.lastIndex -> { c.drawCircle(x, y, 17f, fill); c.drawCircle(x, y, 13f, endFill) }
+                else -> { c.drawCircle(x, y, 17f, fill); c.drawCircle(x, y, 17f, ring); c.drawText("$i", x, y + 8f, num) }
+            }
+            if (selected == i) c.drawCircle(x, y, 26f, selRing)
         }
-        if (waypoints.isEmpty() && points.size >= 2) {
-            pj.toPixels(GeoPoint(points.first().lat, points.first().lon), pt)
-            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 12f, startFill)
-            pj.toPixels(GeoPoint(points.last().lat, points.last().lon), pt)
-            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 12f, endFill)
+        markers.forEach { m ->
+            pj.toPixels(GeoPoint(m.lat, m.lon), pt)
+            c.drawCircle(pt.x.toFloat(), pt.y - 30f, 26f, bubble)
+            c.drawText(Marker.icon(m.type), pt.x.toFloat(), pt.y - 18f, emoji)
+            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 5f, endFill)
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlannerScreen(
     initial: Route?,
@@ -128,49 +172,157 @@ fun PlannerScreen(
     val editable = initial?.editable ?: true
     val waypoints = remember { mutableStateListOf<TP>().apply { initial?.waypoints?.let { addAll(it) } } }
     val segments = remember { mutableStateListOf<List<TP>>().apply { initial?.segments?.let { addAll(it) } } }
-    val busy = remember { mutableStateOf(false) }
-    val follow = remember { mutableStateOf(true) }
+    val infos = remember {
+        mutableStateListOf<SegInfo>().apply {
+            val si = initial?.segInfo ?: emptyList()
+            addAll(if (si.size == segments.size) si else List(segments.size) { SegInfo() })
+        }
+    }
+    val markers = remember { mutableStateListOf<Marker>().apply { initial?.markers?.let { addAll(it) } } }
+    val pois = remember { mutableStateListOf<Marker>() }
+    var showPois by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var follow by remember { mutableStateOf(true) }
     var layer by remember { mutableStateOf(Layer.IGN) }
     var name by remember { mutableStateOf(initial?.name ?: "") }
+    var selected by remember { mutableStateOf<Int?>(null) }
     var askName by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    var markerEdit by remember { mutableStateOf<Pair<Int?, Marker>?>(null) } // (index existant, repère)
+    var tab by remember { mutableStateOf(0) }
+    var panelOpen by remember { mutableStateOf(true) }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val overlay = remember { RouteOverlay() }
     val myLoc = remember { mutableStateOf<MyLocationNewOverlay?>(null) }
+    val routeId = remember { initial?.id ?: Route(name = "").id }
 
-    fun current(): Route = Route(
-        id = initial?.id ?: Route(name = "").id,
+    fun build(): Route = Route(
+        id = routeId,
         name = name.ifBlank { "Itinéraire" },
         created = initial?.created ?: System.currentTimeMillis(),
         waypoints = if (editable) waypoints.toList() else emptyList(),
         segments = if (editable) segments.toList() else emptyList(),
         importedTrack = if (editable) emptyList() else initial!!.importedTrack,
+        segInfo = if (editable) infos.toList() else emptyList(),
+        markers = markers.toList(),
     )
-    val routeId = remember { initial?.id ?: Route(name = "").id }
-    fun build(): Route = current().copy(id = routeId)
 
-    fun addPoint(p: TP) {
-        if (!editable || busy.value) return
+    // ---------- calcul des tronçons ----------
+    suspend fun leg(a: TP, b: TP): RouteResult =
+        if (!follow) RouteResult(listOf(a, b), SegInfo())
+        else try { Router.route(a, b) } catch (e: Exception) {
+            Toast.makeText(ctx, "${e.message} → ligne droite", Toast.LENGTH_SHORT).show()
+            RouteResult(listOf(a, b), SegInfo())
+        }
+
+    fun launchEdit(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch { try { block() } finally { busy = false } }
+    }
+
+    fun addPoint(p: TP) = launchEdit {
         val prev = waypoints.lastOrNull()
-        waypoints.add(p)
-        if (prev == null) return
-        if (!follow.value) { segments.add(listOf(prev, p)); return }
-        busy.value = true
-        scope.launch {
-            val seg = try {
-                Router.route(prev, p)
-            } catch (e: Exception) {
-                Toast.makeText(ctx, "${e.message} → ligne droite", Toast.LENGTH_SHORT).show()
-                listOf(prev, p)
+        if (prev == null) { waypoints.add(p); return@launchEdit }
+        val r = leg(prev, p)
+        waypoints.add(p); segments.add(r.points); infos.add(r.info)
+    }
+
+    fun moveWaypoint(i: Int, p: TP) = launchEdit {
+        val before = if (i > 0) leg(waypoints[i - 1], p) else null
+        val after = if (i < waypoints.lastIndex) leg(p, waypoints[i + 1]) else null
+        waypoints[i] = p
+        before?.let { segments[i - 1] = it.points; infos[i - 1] = it.info }
+        after?.let { segments[i] = it.points; infos[i] = it.info }
+    }
+
+    fun deleteWaypoint(i: Int) = launchEdit {
+        when {
+            waypoints.size <= 1 -> { waypoints.clear(); segments.clear(); infos.clear() }
+            i == 0 -> { waypoints.removeAt(0); segments.removeAt(0); infos.removeAt(0) }
+            i == waypoints.lastIndex -> { waypoints.removeAt(i); segments.removeAt(i - 1); infos.removeAt(i - 1) }
+            else -> {
+                val r = leg(waypoints[i - 1], waypoints[i + 1])
+                waypoints.removeAt(i)
+                segments.removeAt(i); infos.removeAt(i)
+                segments[i - 1] = r.points; infos[i - 1] = r.info
             }
-            segments.add(seg)
-            busy.value = false
         }
     }
 
+    /** Appui long sur le tracé : ajoute un point de passage à cet endroit (pour le « tirer » ailleurs ensuite). */
+    fun insertOnRoute(p: TP, k: Int) = launchEdit {
+        val a = leg(waypoints[k], p)
+        val b = leg(p, waypoints[k + 1])
+        waypoints.add(k + 1, p)
+        segments[k] = a.points; infos[k] = a.info
+        segments.add(k + 1, b.points); infos.add(k + 1, b.info)
+        selected = k + 1
+    }
+
     fun undo() {
-        if (busy.value || waypoints.isEmpty()) return
-        if (segments.size == waypoints.size - 1 && segments.isNotEmpty()) segments.removeAt(segments.lastIndex)
+        if (busy || waypoints.isEmpty()) return
+        if (segments.size == waypoints.size - 1 && segments.isNotEmpty()) { segments.removeAt(segments.lastIndex); infos.removeAt(infos.lastIndex) }
         waypoints.removeAt(waypoints.lastIndex)
+    }
+
+    // ---------- tests de toucher sur la carte ----------
+    fun px(mv: MapView, lat: Double, lon: Double): Point = Point().also { mv.projection.toPixels(GeoPoint(lat, lon), it) }
+    fun near(mv: MapView, gp: GeoPoint, lat: Double, lon: Double, r: Float, dy: Int = 0): Boolean {
+        val a = px(mv, gp.latitude, gp.longitude); val b = px(mv, lat, lon)
+        return hypot((a.x - b.x).toFloat(), (a.y - b.y + dy).toFloat()) < r
+    }
+
+    fun onTap(gp: GeoPoint) {
+        val mv = mapRef ?: return
+        // la bulle d'un repère est dessinée 30 px au-dessus du point
+        val hitMarker = markers.indexOfFirst { near(mv, gp, it.lat, it.lon, 34f, dy = 30) || near(mv, gp, it.lat, it.lon, 20f) }
+        if (!editable) {
+            if (hitMarker >= 0) markerEdit = hitMarker to markers[hitMarker]
+            return
+        }
+        val hitWp = waypoints.indexOfFirst { near(mv, gp, it.lat, it.lon, 38f) }
+        val sel = selected
+        if (sel != null) {
+            if (hitWp == sel) { selected = null; return }
+            selected = null
+            moveWaypoint(sel, TP(gp.latitude, gp.longitude)); return
+        }
+        if (hitWp >= 0) { selected = hitWp; return }
+        if (hitMarker >= 0) { markerEdit = hitMarker to markers[hitMarker]; return }
+        // un point d'intérêt tout près ? on s'y accroche
+        val poi = if (showPois) pois.firstOrNull { near(mv, gp, it.lat, it.lon, 34f) } else null
+        addPoint(if (poi != null) TP(poi.lat, poi.lon) else TP(gp.latitude, gp.longitude))
+    }
+
+    fun onLongPress(gp: GeoPoint) {
+        val mv = mapRef ?: return
+        if (editable && segments.isNotEmpty() && segments.size == waypoints.size - 1) {
+            // tronçon le plus proche du doigt
+            var best = Float.MAX_VALUE; var bk = -1
+            val tap = px(mv, gp.latitude, gp.longitude)
+            segments.forEachIndexed { k, seg ->
+                seg.forEach { p ->
+                    val q = px(mv, p.lat, p.lon)
+                    val d = hypot((q.x - tap.x).toFloat(), (q.y - tap.y).toFloat())
+                    if (d < best) { best = d; bk = k }
+                }
+            }
+            if (bk >= 0 && best < 36f) { insertOnRoute(TP(gp.latitude, gp.longitude), bk); return }
+        }
+        markerEdit = null to Marker(gp.latitude, gp.longitude, "eau")
+    }
+
+    fun loadPois() {
+        val mv = mapRef ?: return
+        if (mv.zoomLevelDouble < 11) { Toast.makeText(ctx, "Zoome davantage pour afficher les points d'intérêt", Toast.LENGTH_SHORT).show(); return }
+        val bb = mv.boundingBox
+        scope.launch {
+            try {
+                val list = Pois.fetch(BBox(bb.latSouth, bb.lonWest, bb.latNorth, bb.lonEast))
+                pois.clear(); pois.addAll(list)
+                Toast.makeText(ctx, "${list.size} points d'intérêt (eau, refuges, sommets…)", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) { Toast.makeText(ctx, e.message, Toast.LENGTH_SHORT).show() }
+        }
     }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -186,24 +338,13 @@ fun PlannerScreen(
     val points: List<TP> = if (editable) segments.flatMapIndexed { i, s -> if (i == 0) s else s.drop(1) } else initial!!.importedTrack
     val dist = Geo.length(points)
     val (up, down) = Geo.climb(points)
+    val hours = Effort.hours(dist, up, down)
+    val sac = if (editable) infos.maxOfOrNull { it.sac } ?: 0 else 0
+    val level = if (points.size >= 2) Effort.level(dist, up, sac) else null
+    val sel = selected
 
     Column(Modifier.fillMaxSize()) {
-        // ---- barre du haut ----
-        Surface(color = Green) {
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("←", color = Color.White, fontSize = 22.sp) }
-                Column(Modifier.weight(1f)) {
-                    Text(name.ifBlank { if (initial == null) "Nouvel itinéraire" else "Itinéraire" }, color = Color.White, fontWeight = FontWeight.Bold)
-                    Text("${Geo.fmtKm(dist)} · D+ ${up.toInt()} m · D- ${down.toInt()} m", color = Color.White, fontSize = 13.sp)
-                }
-                TextButton(onClick = {
-                    layer = if (layer == Layer.IGN) Layer.OTM else Layer.IGN
-                    mapRef?.setTileSource(layer.osmdroidSource())
-                }) { Text(if (layer == Layer.IGN) "IGN" else "OTM", color = Color.White) }
-            }
-        }
-
-        // ---- carte ----
+        // ---------- carte ----------
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
@@ -216,8 +357,8 @@ fun PlannerScreen(
                         controller.setZoom(12.0)
                         controller.setCenter(GeoPoint(45.57, 5.93))
                         overlays.add(MapEventsOverlay(object : MapEventsReceiver {
-                            override fun singleTapConfirmedHelper(p: GeoPoint): Boolean { addPoint(TP(p.latitude, p.longitude)); return true }
-                            override fun longPressHelper(p: GeoPoint): Boolean = false
+                            override fun singleTapConfirmedHelper(p: GeoPoint): Boolean { onTap(p); return true }
+                            override fun longPressHelper(p: GeoPoint): Boolean { onLongPress(p); return true }
                         }))
                         overlays.add(overlay)
                         val ml = MyLocationNewOverlay(GpsMyLocationProvider(c), this)
@@ -226,73 +367,155 @@ fun PlannerScreen(
                         if (ContextCompat.checkSelfPermission(c, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                             ml.enableMyLocation()
                         }
-                        val init = initial?.points ?: emptyList()
-                        Geo.bbox(init)?.let { b ->
-                            post { zoomToBoundingBox(BoundingBox(b.north, b.east, b.south, b.west), false, 80) }
-                        }
+                        val b = Geo.bbox(initial?.points ?: emptyList())
+                        if (b != null) post { zoomToBoundingBox(BoundingBox(b.north, b.east, b.south, b.west), false, 120) }
+                        else ml.runOnFirstFix { post { ml.myLocation?.let { controller.animateTo(it) } } }
                         mapRef = this
                     }
                 },
                 update = { mv ->
                     overlay.points = points
                     overlay.waypoints = waypoints.toList()
+                    overlay.markers = markers.toList()
+                    overlay.pois = if (showPois) pois.toList() else emptyList()
+                    overlay.selected = selected
                     mv.invalidate()
                 },
             )
-            if (busy.value) {
-                CircularProgressIndicator(Modifier.align(Alignment.Center).size(40.dp))
+            if (busy) {
+                Surface(Modifier.align(Alignment.Center), shape = CircleShape, color = Color.White, shadowElevation = 4.dp) {
+                    CircularProgressIndicator(Modifier.padding(10.dp).size(32.dp), strokeWidth = 3.dp)
+                }
             }
-            Surface(
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                shape = MaterialTheme.shapes.medium, color = Color.White.copy(alpha = 0.9f), shadowElevation = 3.dp,
+            // ---------- barre flottante du haut ----------
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = {
+                RoundButton("←") { onBack() }
+                Spacer(Modifier.width(8.dp))
+                Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.95f), shadowElevation = 3.dp, modifier = Modifier.weight(1f)) {
+                    Text(
+                        name.ifBlank { if (initial == null) "Nouvel itinéraire" else "Itinéraire" },
+                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp), fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Column(
+                Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 64.dp, end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.End,
+            ) {
+                RoundButton(if (layer == Layer.IGN) "IGN" else "OTM") {
+                    layer = if (layer == Layer.IGN) Layer.OTM else Layer.IGN
+                    mapRef?.setTileSource(layer.osmdroidSource())
+                }
+                RoundButton("💧", active = showPois) {
+                    showPois = !showPois
+                    if (showPois) loadPois()
+                }
+                RoundButton("◎") {
                     val loc = myLoc.value?.myLocation
                     if (loc != null) mapRef?.controller?.animateTo(loc)
                     else Toast.makeText(ctx, "Position pas encore trouvée", Toast.LENGTH_SHORT).show()
-                }) { Text("◎ Moi") }
+                }
             }
-            if (editable && waypoints.isEmpty()) {
+            // ---------- aide contextuelle ----------
+            val hint = when {
+                sel != null -> "Point ${sel + 1} sélectionné : touche la carte pour le déplacer"
+                editable && waypoints.isEmpty() -> "Touche la carte pour poser le départ"
+                editable && waypoints.size <= 2 -> "Appui long sur le tracé : nouveau point · ailleurs : repère"
+                else -> null
+            }
+            if (hint != null) {
                 Surface(
-                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                    shape = MaterialTheme.shapes.medium, color = Color.White.copy(alpha = 0.9f),
-                ) { Text("Touche la carte pour poser le départ", Modifier.padding(8.dp), fontSize = 13.sp) }
+                    Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    shape = RoundedCornerShape(50), color = ForestDark.copy(alpha = 0.88f),
+                ) { Text(hint, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = Color.White, fontSize = 13.sp) }
             }
         }
 
-        // ---- profil altimétrique ----
-        if (points.size >= 2 && points.any { !it.ele.isNaN() }) ElevationProfile(points)
+        // ---------- panneau du bas ----------
+        Surface(shadowElevation = 12.dp, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp)) {
+                Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.width(40.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFFD0CCC2)))
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        StatChip("↔", Geo.fmtKm(dist)); Spacer(Modifier.width(6.dp))
+                        StatChip("↗", "${up.toInt()} m", tint = UpColor.copy(alpha = 0.12f)); Spacer(Modifier.width(6.dp))
+                        StatChip("↘", "${down.toInt()} m", tint = DownColor.copy(alpha = 0.12f)); Spacer(Modifier.width(6.dp))
+                        StatChip("⏱", Effort.fmt(hours)); Spacer(Modifier.width(6.dp))
+                        if (level != null) DifficultyBadge(level, sac)
+                    }
+                    TextButton(onClick = { panelOpen = !panelOpen }) { Text(if (panelOpen) "▾" else "▴", fontSize = 18.sp) }
+                }
 
-        // ---- outils ----
-        Surface(shadowElevation = 6.dp) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp)) {
-                if (editable) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { undo() }) { Text("↶ Annuler") }
-                        TextButton(onClick = { waypoints.firstOrNull()?.let { addPoint(it) } }, enabled = waypoints.size >= 2) { Text("⟲ Boucle") }
-                        TextButton(onClick = { follow.value = !follow.value }) {
-                            Text(if (follow.value) "✓ Sentiers" else "✗ Ligne droite")
-                        }
-                        TextButton(onClick = { if (!busy.value) { waypoints.clear(); segments.clear() } }) { Text("Effacer") }
+                if (sel != null && editable) {
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { selected = null }, modifier = Modifier.weight(1f)) { Text("Garder") }
+                        Button(
+                            onClick = { selected = null; deleteWaypoint(sel) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC92A2A)),
+                        ) { Text("Supprimer le point") }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = {
-                        val bb = mapRef?.boundingBox ?: return@TextButton
-                        onSendZone(BBox(bb.latSouth, bb.lonWest, bb.latNorth, bb.lonEast))
-                    }) { Text("Zone visible → ⌚") }
-                    if (editable) {
-                        TextButton(onClick = {
-                            if (points.size < 2) return@TextButton
-                            if (name.isBlank()) askName = { n -> name = n; onSave(build()) } else onSave(build())
-                        }) { Text("Enregistrer") }
+
+                if (panelOpen && points.size >= 2) {
+                    TabRow(selectedTabIndex = tab, containerColor = Color.Transparent, modifier = Modifier.padding(top = 4.dp)) {
+                        Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Profil") })
+                        Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Terrain") })
+                        Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Météo") })
                     }
-                    TextButton(onClick = {
-                        if (points.size < 2) {
-                            Toast.makeText(ctx, "Trace d'abord un itinéraire", Toast.LENGTH_SHORT).show(); return@TextButton
+                    Box(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState())) {
+                        when (tab) {
+                            0 -> ElevationProfile(points)
+                            1 -> Column {
+                                val ways = SegInfo.merge(infos.map { it.ways })
+                                val surf = SegInfo.merge(infos.map { it.surfaces })
+                                if (!editable || ways.isEmpty()) Text(
+                                    "Détail disponible pour les tracés calculés sur les sentiers.",
+                                    fontSize = 13.sp, color = Stone, modifier = Modifier.padding(8.dp),
+                                ) else {
+                                    TerrainBar("Types de chemin", ways)
+                                    TerrainBar("Revêtement", surf)
+                                    if (sac > 0) Text(
+                                        "Passage le plus difficile : T$sac (${sacName(sac)})",
+                                        fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            else -> WeatherPanel(points)
                         }
+                    }
+                }
+
+                if (editable) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilterChip(selected = false, onClick = { undo() }, label = { Text("↶ Annuler") })
+                        FilterChip(selected = false, onClick = { if (waypoints.size >= 2) addPoint(waypoints.first()) }, label = { Text("⟲ Boucle") })
+                        FilterChip(selected = follow, onClick = { follow = !follow }, label = { Text(if (follow) "✓ Suit les sentiers" else "Ligne droite") })
+                        FilterChip(selected = false, onClick = { if (!busy) { waypoints.clear(); segments.clear(); infos.clear(); selected = null } }, label = { Text("Effacer") })
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val bb = mapRef?.boundingBox ?: return@OutlinedButton
+                        onSendZone(BBox(bb.latSouth, bb.lonWest, bb.latNorth, bb.lonEast))
+                    }, modifier = Modifier.weight(1f)) { Text("Zone → ⌚", maxLines = 1) }
+                    FilledTonalButton(onClick = {
+                        if (points.size < 2 && markers.isEmpty()) return@FilledTonalButton
+                        if (name.isBlank()) askName = { n -> name = n; onSave(build()) } else onSave(build())
+                    }, modifier = Modifier.weight(1f)) { Text("Enregistrer", maxLines = 1) }
+                    Button(onClick = {
+                        if (points.size < 2) { Toast.makeText(ctx, "Trace d'abord un itinéraire", Toast.LENGTH_SHORT).show(); return@Button }
                         if (name.isBlank()) askName = { n -> name = n; onSendRoute(build()) } else onSendRoute(build())
-                    }) { Text("Tracé → ⌚", fontWeight = FontWeight.Bold) }
+                    }, modifier = Modifier.weight(1f)) { Text("Tracé → ⌚", maxLines = 1, fontWeight = FontWeight.Bold) }
                 }
             }
         }
@@ -308,6 +531,105 @@ fun PlannerScreen(
             dismissButton = { TextButton(onClick = { askName = null }) { Text("Annuler") } },
         )
     }
+
+    markerEdit?.let { (idx, m) ->
+        var type by remember(m) { mutableStateOf(m.type) }
+        var label by remember(m) { mutableStateOf(m.name) }
+        AlertDialog(
+            onDismissRequest = { markerEdit = null },
+            title = { Text(if (idx == null) "Nouveau repère" else "Repère") },
+            text = {
+                Column {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("eau", "bivouac", "rdv", "photo", "repas", "danger", "refuge", "vue", "autre").forEach { t ->
+                            FilterChip(selected = type == t, onClick = { type = t }, label = { Text("${Marker.icon(t)} ${Marker.label(t)}") })
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = label, onValueChange = { label = it }, singleLine = true, label = { Text("Nom (facultatif)") })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val nm = m.copy(type = type, name = label.trim())
+                    if (idx == null) markers.add(nm) else markers[idx] = nm
+                    markerEdit = null
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                if (idx != null) TextButton(onClick = { markers.removeAt(idx); markerEdit = null }) { Text("Supprimer", color = Color(0xFFC92A2A)) }
+                else TextButton(onClick = { markerEdit = null }) { Text("Annuler") }
+            },
+        )
+    }
+}
+
+fun sacName(sac: Int) = when (sac) {
+    1 -> "randonnée"; 2 -> "randonnée en montagne"; 3 -> "randonnée exigeante"
+    4 -> "randonnée alpine"; 5 -> "alpine exigeante"; else -> "alpine difficile"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RoundButton(label: String, active: Boolean = false, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick, shape = CircleShape, shadowElevation = 3.dp,
+        color = if (active) Forest else Color.White.copy(alpha = 0.95f),
+        modifier = Modifier.size(46.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(label, fontWeight = FontWeight.Bold, fontSize = if (label.length > 2) 12.sp else 17.sp, color = if (active) Color.White else ForestDark)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WeatherPanel(points: List<TP>) {
+    // départ : aujourd'hui / demain / après-demain, à l'heure choisie
+    var day by remember { mutableStateOf(0) }
+    var hour by remember { mutableStateOf(Calendar.getInstance().get(Calendar.HOUR_OF_DAY).let { if (it >= 20) 8 else it + 1 }) }
+    var data by remember { mutableStateOf<List<Weather.Point>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    fun startMs(): Long = Calendar.getInstance().apply {
+        add(Calendar.DAY_OF_YEAR, day); set(Calendar.HOUR_OF_DAY, hour); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
+    }.timeInMillis
+    LaunchedEffect(day, hour, points.size) {
+        loading = true; error = null
+        try { data = Weather.along(points, startMs()) } catch (e: Exception) { error = e.message; data = null }
+        loading = false
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf("Aujourd'hui", "Demain", "Après-dem.").forEachIndexed { i, l ->
+                FilterChip(selected = day == i, onClick = { day = i }, label = { Text(l, fontSize = 12.sp) })
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Départ", fontSize = 13.sp, color = Stone)
+            TextButton(onClick = { if (hour > 4) hour-- }) { Text("−", fontSize = 18.sp) }
+            Text("$hour h 00", fontWeight = FontWeight.Bold)
+            TextButton(onClick = { if (hour < 21) hour++ }) { Text("+", fontSize = 18.sp) }
+            if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        }
+        error?.let { Text(it, fontSize = 13.sp, color = Color(0xFFC92A2A)) }
+        val tf = remember { SimpleDateFormat("HH:mm", Locale.FRANCE) }
+        data?.forEach { w ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(tf.format(Date(w.time)), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(46.dp))
+                Text(String.format(Locale.FRANCE, "km %.1f", w.km), fontSize = 12.sp, color = Stone, modifier = Modifier.width(56.dp))
+                Text(Weather.icon(w.code), fontSize = 18.sp, modifier = Modifier.width(30.dp))
+                Text("${w.temp.toInt()}°", fontWeight = FontWeight.Bold, modifier = Modifier.width(36.dp))
+                Text("💧${w.rainProb}%", fontSize = 12.sp, color = if (w.rainProb >= 50) DownColor else Stone, modifier = Modifier.width(54.dp))
+                Text(
+                    "💨${w.wind.toInt()}${if (w.gust > w.wind + 15) "/${w.gust.toInt()}" else ""} km/h", fontSize = 12.sp,
+                    color = if (w.gust >= 60) Color(0xFFC92A2A) else Stone,
+                )
+            }
+        }
+        Text("Prévisions Open-Meteo à l'heure de passage estimée.", fontSize = 11.sp, color = Stone)
+    }
 }
 
 @Composable
@@ -321,26 +643,35 @@ fun ElevationProfile(points: List<TP>) {
         }
         out
     }
-    if (data.size < 2) return
+    if (data.size < 2) {
+        Text("Pas d'altitude pour ce tracé.", fontSize = 13.sp, color = Stone, modifier = Modifier.padding(8.dp))
+        return
+    }
+    val up = remember(points) { Geo.slopeUp(points.filter { !it.ele.isNaN() }) }
     val minE = data.minOf { it.second }; val maxE = data.maxOf { it.second }
     val total = data.last().first.coerceAtLeast(1.0)
-    Box(Modifier.fillMaxWidth().height(80.dp).background(Color(0xFFF4F1E8))) {
-        ComposeCanvas(Modifier.fillMaxSize().padding(start = 40.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)) {
+    Box(Modifier.fillMaxWidth().height(110.dp).padding(vertical = 6.dp)) {
+        ComposeCanvas(Modifier.fillMaxSize().padding(start = 44.dp, end = 4.dp, top = 6.dp, bottom = 16.dp)) {
             val range = (maxE - minE).coerceAtLeast(20.0)
-            val path = androidx.compose.ui.graphics.Path()
-            data.forEachIndexed { i, (dd, e) ->
-                val x = (dd / total * size.width).toFloat()
-                val y = (size.height - (e - minE) / range * size.height).toFloat()
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
+            fun x(dd: Double) = (dd / total * size.width).toFloat()
+            fun y(e: Double) = (size.height - (e - minE) / range * size.height).toFloat()
             val fill = androidx.compose.ui.graphics.Path().apply {
-                addPath(path); lineTo(size.width, size.height); lineTo(0f, size.height); close()
+                moveTo(0f, size.height)
+                data.forEach { (dd, e) -> lineTo(x(dd), y(e)) }
+                lineTo(size.width, size.height); close()
             }
-            drawPath(fill, Color(0x552F5D3A))
-            drawPath(path, Green, style = Stroke(width = 3f))
-            drawLine(Color.Gray, Offset(0f, size.height), Offset(size.width, size.height))
+            drawPath(fill, Moss)
+            for (i in 1 until data.size) {
+                val u = up.getOrElse(i - 1) { true }
+                drawLine(
+                    if (u) UpColor else DownColor, Offset(x(data[i - 1].first), y(data[i - 1].second)),
+                    Offset(x(data[i].first), y(data[i].second)), strokeWidth = 4f,
+                )
+            }
+            drawLine(Color.LightGray, Offset(0f, size.height), Offset(size.width, size.height))
         }
-        Text("${maxE.toInt()} m", fontSize = 10.sp, modifier = Modifier.align(Alignment.TopStart).padding(2.dp))
-        Text("${minE.toInt()} m", fontSize = 10.sp, modifier = Modifier.align(Alignment.BottomStart).padding(2.dp))
+        Text("${maxE.toInt()} m", fontSize = 11.sp, color = Stone, modifier = Modifier.align(Alignment.TopStart))
+        Text("${minE.toInt()} m", fontSize = 11.sp, color = Stone, modifier = Modifier.align(Alignment.BottomStart).padding(bottom = 14.dp))
+        Text(Geo.fmtKm(total), fontSize = 11.sp, color = Stone, modifier = Modifier.align(Alignment.BottomEnd))
     }
 }

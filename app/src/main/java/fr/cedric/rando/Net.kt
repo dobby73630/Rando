@@ -92,23 +92,156 @@ object Http {
     }
 }
 
+class RouteResult(val points: List<TP>, val info: SegInfo)
+
 /** Calcul d'itinéraire sur les sentiers via le serveur public BRouter (gratuit, sans clé). */
 object Router {
-    suspend fun route(a: TP, b: TP, profile: String = "hiking-mountain"): List<TP> = withContext(Dispatchers.IO) {
+    suspend fun route(a: TP, b: TP, profile: String = "hiking-mountain"): RouteResult = withContext(Dispatchers.IO) {
         for (p in listOf(profile, "shortest")) {
             val lonlats = URLEncoder.encode("${a.lon},${a.lat}|${b.lon},${b.lat}", "UTF-8")
             val url = "https://brouter.de/brouter?lonlats=$lonlats&profile=$p&alternativeidx=0&format=geojson"
             val bytes = Http.getBytes(url, 25000) ?: continue
-            val pts = runCatching {
-                val coords = JSONObject(String(bytes)).getJSONArray("features")
-                    .getJSONObject(0).getJSONObject("geometry").getJSONArray("coordinates")
-                (0 until coords.length()).map {
+            val res = runCatching {
+                val feat = JSONObject(String(bytes)).getJSONArray("features").getJSONObject(0)
+                val coords = feat.getJSONObject("geometry").getJSONArray("coordinates")
+                val pts = (0 until coords.length()).map {
                     val c = coords.getJSONArray(it)
                     TP(c.getDouble(1), c.getDouble(0), if (c.length() > 2) c.getDouble(2) else Double.NaN)
                 }
+                RouteResult(pts, parseInfo(feat.optJSONObject("properties")?.optJSONArray("messages")))
             }.getOrNull()
-            if (pts != null && pts.size >= 2) return@withContext pts
+            if (res != null && res.points.size >= 2) return@withContext res
         }
         throw IllegalStateException("Pas de chemin trouvé (ou pas de réseau)")
+    }
+
+    /** Lit les « messages » BRouter : distance + étiquettes OSM de chaque portion. */
+    private fun parseInfo(msgs: org.json.JSONArray?): SegInfo {
+        if (msgs == null || msgs.length() < 2) return SegInfo()
+        val head = msgs.getJSONArray(0)
+        val iDist = (0 until head.length()).firstOrNull { head.getString(it) == "Distance" } ?: return SegInfo()
+        val iTags = (0 until head.length()).firstOrNull { head.getString(it) == "WayTags" } ?: return SegInfo()
+        val ways = HashMap<String, Double>(); val surf = HashMap<String, Double>(); var sac = 0
+        for (r in 1 until msgs.length()) {
+            val row = msgs.getJSONArray(r)
+            val d = row.optString(iDist).toDoubleOrNull() ?: continue
+            val tags = row.optString(iTags).split(" ").associate { it.substringBefore("=") to it.substringAfter("=", "") }
+            val s = sacOf(tags["sac_scale"])
+            if (s > sac) sac = s
+            val w = wayOf(tags["highway"], s)
+            ways[w] = (ways[w] ?: 0.0) + d
+            val su = surfaceOf(tags["surface"], tags["highway"], tags["tracktype"])
+            surf[su] = (surf[su] ?: 0.0) + d
+        }
+        return SegInfo(ways, surf, sac)
+    }
+
+    private fun sacOf(v: String?) = when (v) {
+        "hiking" -> 1; "mountain_hiking" -> 2; "demanding_mountain_hiking" -> 3
+        "alpine_hiking" -> 4; "demanding_alpine_hiking" -> 5; "difficult_alpine_hiking" -> 6; else -> 0
+    }
+
+    private fun wayOf(h: String?, sac: Int) = when (h) {
+        "path", "footway", "bridleway", "steps", "pedestrian", "via_ferrata" -> if (sac >= 3) "Sentier alpin" else "Sentier"
+        "track" -> "Chemin / piste"
+        "cycleway" -> "Piste cyclable"
+        "residential", "living_street", "service", "unclassified" -> "Petite route"
+        "primary", "secondary", "tertiary", "trunk", "primary_link", "secondary_link", "tertiary_link" -> "Route"
+        null, "" -> "Hors chemin"
+        else -> "Autre"
+    }
+
+    private fun surfaceOf(s: String?, h: String?, tt: String?) = when (s) {
+        "asphalt", "paved", "concrete", "concrete:plates", "paving_stones", "sett", "chipseal" -> "Goudron"
+        "gravel", "fine_gravel", "compacted", "pebblestone", "unpaved" -> "Gravier / terre battue"
+        "ground", "dirt", "earth", "grass", "mud", "sand", "woodchips", "grass_paver" -> "Terre / herbe"
+        "rock", "stone", "bare_rock", "scree" -> "Rocher / pierrier"
+        "wood" -> "Bois"
+        null, "" -> when {
+            h in setOf("primary", "secondary", "tertiary", "residential", "unclassified", "service", "living_street") -> "Goudron"
+            tt == "grade1" -> "Goudron"
+            tt == "grade2" || tt == "grade3" -> "Gravier / terre battue"
+            h == "path" || h == "footway" || h == "track" -> "Terre / herbe"
+            else -> "Inconnu"
+        }
+        else -> "Autre"
+    }
+}
+
+/** Météo sur le parcours (Open-Meteo, gratuit, sans clé). */
+object Weather {
+    class Point(
+        val km: Double, val time: Long, val temp: Double, val rainProb: Int, val rain: Double,
+        val wind: Double, val gust: Double, val code: Int,
+    )
+
+    fun icon(code: Int) = when (code) {
+        0 -> "☀️"; 1 -> "🌤️"; 2 -> "⛅"; 3 -> "☁️"; 45, 48 -> "🌫️"
+        in 51..57 -> "🌦️"; in 61..67, in 80..82 -> "🌧️"; in 71..77, 85, 86 -> "🌨️"; in 95..99 -> "⛈️"; else -> "🌡️"
+    }
+
+    /** Prévisions à l'heure de passage en ~6 points du tracé, pour un départ à [start]. */
+    suspend fun along(pts: List<TP>, start: Long): List<Point> = withContext(Dispatchers.IO) {
+        if (pts.size < 2) return@withContext emptyList()
+        // temps cumulé (DIN 33466) pour savoir quand on passe où
+        val n = pts.size
+        val cumD = DoubleArray(n); val cumH = DoubleArray(n)
+        for (i in 1 until n) {
+            val d = Geo.dist(pts[i - 1], pts[i])
+            val de = if (pts[i].ele.isNaN() || pts[i - 1].ele.isNaN()) 0.0 else pts[i].ele - pts[i - 1].ele
+            cumD[i] = cumD[i - 1] + d
+            cumH[i] = cumH[i - 1] + Effort.hours(d, maxOf(de, 0.0), maxOf(-de, 0.0))
+        }
+        val idx = (0..6).map { k -> (k * (n - 1)) / 6 }.distinct()
+        val lat = idx.joinToString(",") { String.format(java.util.Locale.US, "%.4f", pts[it].lat) }
+        val lon = idx.joinToString(",") { String.format(java.util.Locale.US, "%.4f", pts[it].lon) }
+        val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
+            "&hourly=temperature_2m,precipitation_probability,precipitation,wind_speed_10m,wind_gusts_10m,weather_code" +
+            "&timeformat=unixtime&forecast_days=7"
+        val bytes = Http.getBytes(url, 20000) ?: throw IllegalStateException("météo indisponible (réseau ?)")
+        val txt = String(bytes).trim()
+        val arr = if (txt.startsWith("[")) org.json.JSONArray(txt) else org.json.JSONArray().put(JSONObject(txt))
+        idx.mapIndexed { k, i ->
+            val h = arr.getJSONObject(k).getJSONObject("hourly")
+            val times = h.getJSONArray("time")
+            val t = start + (cumH[i] * 3600_000).toLong()
+            var best = 0
+            for (j in 0 until times.length()) if (times.getLong(j) * 1000 <= t) best = j
+            fun d(key: String) = h.getJSONArray(key).optDouble(best, 0.0)
+            Point(cumD[i] / 1000, t, d("temperature_2m"), d("precipitation_probability").toInt(), d("precipitation"),
+                d("wind_speed_10m"), d("wind_gusts_10m"), d("weather_code").toInt())
+        }
+    }
+}
+
+/** Points d'intérêt OpenStreetMap (Overpass, gratuit) : eau, refuges, sommets, parkings… */
+object Pois {
+    suspend fun fetch(b: BBox): List<Marker> = withContext(Dispatchers.IO) {
+        val bb = String.format(java.util.Locale.US, "%.5f,%.5f,%.5f,%.5f", b.south, b.west, b.north, b.east)
+        val q = "[out:json][timeout:25];(" +
+            "node[\"amenity\"=\"drinking_water\"]($bb);node[\"natural\"=\"spring\"]($bb);" +
+            "node[\"tourism\"~\"alpine_hut|wilderness_hut\"]($bb);node[\"amenity\"=\"shelter\"]($bb);" +
+            "node[\"natural\"=\"peak\"][\"name\"]($bb);node[\"amenity\"=\"parking\"]($bb);" +
+            "node[\"tourism\"=\"viewpoint\"]($bb););out body 400;"
+        val bytes = Http.getBytes("https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(q, "UTF-8"), 30000)
+            ?: throw IllegalStateException("points d'intérêt indisponibles (réseau ?)")
+        val els = JSONObject(String(bytes)).getJSONArray("elements")
+        (0 until els.length()).mapNotNull {
+            val e = els.getJSONObject(it)
+            val t = e.optJSONObject("tags") ?: return@mapNotNull null
+            val type = when {
+                t.optString("amenity") == "drinking_water" -> "eau"
+                t.optString("natural") == "spring" -> "source"
+                t.optString("tourism") in setOf("alpine_hut", "wilderness_hut") -> "refuge"
+                t.optString("amenity") == "shelter" -> "abri"
+                t.optString("natural") == "peak" -> "sommet"
+                t.optString("amenity") == "parking" -> "parking"
+                t.optString("tourism") == "viewpoint" -> "vue"
+                else -> return@mapNotNull null
+            }
+            var name = t.optString("name", "")
+            if (type == "sommet" && t.has("ele")) name = "$name (${t.optString("ele").substringBefore(".")} m)"
+            Marker(e.getDouble("lat"), e.getDouble("lon"), type, name)
+        }
     }
 }

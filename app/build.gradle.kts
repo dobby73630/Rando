@@ -21,8 +21,8 @@ android {
         applicationId = "fr.cedric.rando"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.10"
+        versionCode = 11
+        versionName = "1.0"
     }
 
     signingConfigs {
@@ -78,5 +78,6 @@ dependencies {
 
     // Envoi vers la montre
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
 }

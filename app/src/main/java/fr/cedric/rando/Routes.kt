@@ -9,6 +9,59 @@ import java.io.File
 import java.io.InputStream
 import java.util.UUID
 
+/** Repère posé sur la carte (point d'eau, bivouac…) ou point d'intérêt OpenStreetMap. */
+data class Marker(val lat: Double, val lon: Double, val type: String, val name: String = "") {
+    fun toJson() = JSONArray().apply { put(round6(lat)); put(round6(lon)); put(type); put(name) }
+
+    companion object {
+        fun fromJson(a: JSONArray) = Marker(a.getDouble(0), a.getDouble(1), a.optString(2, "autre"), a.optString(3, ""))
+
+        /** Types proposés pour les repères personnels : clé → (icône, libellé). */
+        val TYPES = linkedMapOf(
+            "eau" to ("💧" to "Point d'eau"),
+            "bivouac" to ("⛺" to "Bivouac"),
+            "rdv" to ("📍" to "Rendez-vous"),
+            "photo" to ("📷" to "Photo"),
+            "repas" to ("🥪" to "Pause"),
+            "danger" to ("⚠️" to "Danger"),
+            "refuge" to ("🏠" to "Refuge"),
+            "sommet" to ("⛰️" to "Sommet"),
+            "parking" to ("🅿️" to "Parking"),
+            "vue" to ("👀" to "Point de vue"),
+            "abri" to ("⛱️" to "Abri"),
+            "source" to ("💧" to "Source"),
+            "autre" to ("⭐" to "Repère"),
+        )
+
+        fun icon(type: String) = TYPES[type]?.first ?: "⭐"
+        fun label(type: String) = TYPES[type]?.second ?: "Repère"
+    }
+}
+
+/** Détail d'un tronçon calculé par BRouter : mètres par type de chemin / revêtement, cotation SAC max. */
+data class SegInfo(
+    val ways: Map<String, Double> = emptyMap(),
+    val surfaces: Map<String, Double> = emptyMap(),
+    val sac: Int = 0,
+) {
+    fun toJson() = JSONObject().apply {
+        put("w", JSONObject(ways)); put("s", JSONObject(surfaces)); put("sac", sac)
+    }
+
+    companion object {
+        private fun map(o: JSONObject?): Map<String, Double> =
+            o?.keys()?.asSequence()?.associateWith { o.getDouble(it) } ?: emptyMap()
+
+        fun fromJson(o: JSONObject) = SegInfo(map(o.optJSONObject("w")), map(o.optJSONObject("s")), o.optInt("sac"))
+
+        fun merge(list: List<Map<String, Double>>): Map<String, Double> {
+            val m = LinkedHashMap<String, Double>()
+            list.forEach { it.forEach { (k, v) -> m[k] = (m[k] ?: 0.0) + v } }
+            return m.entries.sortedByDescending { it.value }.associate { it.key to it.value }
+        }
+    }
+}
+
 /**
  * Un itinéraire. S'il a été planifié dans l'appli, [waypoints] et [segments]
  * permettent de continuer à le modifier ; un GPX importé n'a que [importedTrack].
@@ -20,6 +73,8 @@ data class Route(
     val waypoints: List<TP> = emptyList(),
     val segments: List<List<TP>> = emptyList(),
     val importedTrack: List<TP> = emptyList(),
+    val segInfo: List<SegInfo> = emptyList(),
+    val markers: List<Marker> = emptyList(),
 ) {
     val points: List<TP> by lazy {
         if (importedTrack.isNotEmpty()) importedTrack
@@ -28,17 +83,26 @@ data class Route(
     val distance: Double by lazy { Geo.length(points) }
     val climb: Pair<Double, Double> by lazy { Geo.climb(points) }
     val editable get() = importedTrack.isEmpty()
+    val ways: Map<String, Double> by lazy { SegInfo.merge(segInfo.map { it.ways }) }
+    val surfaces: Map<String, Double> by lazy { SegInfo.merge(segInfo.map { it.surfaces }) }
+    val sac: Int by lazy { segInfo.maxOfOrNull { it.sac } ?: 0 }
+    val hours: Double by lazy { Effort.hours(distance, climb.first, climb.second) }
+    val difficulty: Effort.Level by lazy { Effort.level(distance, climb.first, sac) }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("name", name); put("created", created)
         put("waypoints", ptsToJson(waypoints))
         put("segments", JSONArray().apply { segments.forEach { put(ptsToJson(it)) } })
         put("imported", ptsToJson(importedTrack))
+        put("segInfo", JSONArray().apply { segInfo.forEach { put(it.toJson()) } })
+        put("markers", JSONArray().apply { markers.forEach { put(it.toJson()) } })
     }
 
     companion object {
         fun fromJson(o: JSONObject): Route {
             val segs = o.optJSONArray("segments") ?: JSONArray()
+            val si = o.optJSONArray("segInfo") ?: JSONArray()
+            val mk = o.optJSONArray("markers") ?: JSONArray()
             return Route(
                 id = o.getString("id"),
                 name = o.optString("name", "Itinéraire"),
@@ -46,6 +110,8 @@ data class Route(
                 waypoints = ptsFromJson(o.optJSONArray("waypoints")),
                 segments = (0 until segs.length()).map { ptsFromJson(segs.getJSONArray(it)) },
                 importedTrack = ptsFromJson(o.optJSONArray("imported")),
+                segInfo = (0 until si.length()).map { SegInfo.fromJson(si.getJSONObject(it)) },
+                markers = (0 until mk.length()).map { Marker.fromJson(mk.getJSONArray(it)) },
             )
         }
     }

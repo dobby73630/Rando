@@ -24,6 +24,7 @@ class MapActivity : ComponentActivity(), SensorEventListener {
     private var sensors: SensorManager? = null
     private var smoothed: Float? = null
     private var lastBack = 0L
+    private var hikeName = "Rando"
 
     private val ambient = AmbientLifecycleObserver(this, object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) { map.ambient = true }
@@ -34,13 +35,21 @@ class MapActivity : ComponentActivity(), SensorEventListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = intent.getStringExtra("pack") ?: Nav.packId
-        val pack = id?.let { PackStore.get(this, it) }
+        // rando libre (découverte) : pas d'itinéraire, avec ou sans fond de carte
+        val free = intent.getBooleanExtra("free", false) || id?.startsWith("free-") == true
+        val base = id?.let { PackStore.get(this, it) }
+        val pack = base ?: if (free) Pack(
+            id = "free", name = "Rando libre", created = System.currentTimeMillis(), layers = emptyList(),
+            bbox = null, route = emptyList(), distance = 0.0, ascent = 0.0, dir = filesDir,
+        ) else null
         if (pack == null) {
             Toast.makeText(this, "Carte introuvable", Toast.LENGTH_SHORT).show()
             finish(); return
         }
         lifecycle.addObserver(ambient)
-        Nav.setRoute(pack.id, pack.route)
+        hikeName = if (free) "Découverte" + (base?.let { " · ${it.name}" } ?: "") else pack.name
+        if (free) { if (Nav.packId?.startsWith("free-") != true) Nav.setRoute("free-" + System.currentTimeMillis(), emptyList()) }
+        else Nav.setRoute(pack.id, pack.route)
 
         map = TopoMapView(this)
         map.setPack(pack)
@@ -49,6 +58,7 @@ class MapActivity : ComponentActivity(), SensorEventListener {
             val np = PackStore.savePlanned(this, pack, pts)
             intent.putExtra("pack", np.id)
             Nav.setRoute(np.id, np.route)
+            hikeName = np.name
             Toast.makeText(this, "Itinéraire enregistré : ${np.name}", Toast.LENGTH_SHORT).show()
         }
         setContentView(map)
@@ -117,8 +127,7 @@ class MapActivity : ComponentActivity(), SensorEventListener {
         if (::map.isInitialized) {
             map.release()
             if (isFinishing) {
-                val name = Nav.packId?.let { PackStore.get(this, it)?.name } ?: "Rando"
-                val saved = runCatching { HikeStore.saveCurrent(this, name) }.getOrNull()
+                val saved = runCatching { HikeStore.saveCurrent(this, hikeName) }.getOrNull()
                 if (saved != null) {
                     Toast.makeText(this, "Rando enregistrée (${Geo.fmtKm(Nav.stats.value.walked)})", Toast.LENGTH_SHORT).show()
                     HikeStore.push(this)

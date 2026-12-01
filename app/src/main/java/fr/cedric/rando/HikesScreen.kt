@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -91,8 +93,16 @@ fun HikesList(onOpen: (Route) -> Unit) {
         val df = remember { SimpleDateFormat("EEE d MMM yyyy · HH:mm", Locale.FRANCE) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(hikes, key = { it.id }) { h ->
-                Card(Modifier.fillMaxWidth()) {
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = Color.White),
+                ) {
                     Column(Modifier.padding(12.dp)) {
+                      Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        val track = remember(h.id) { h.samples.map { TP(it.lat, it.lon, it.alt) } }
+                        RouteThumbnail(track, Modifier.size(64.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
                         Text(h.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                         Text(df.format(Date(h.start)), style = MaterialTheme.typography.bodySmall)
                         Text(
@@ -104,6 +114,8 @@ fun HikesList(onOpen: (Route) -> Unit) {
                                 if (h.avgBpm > 0) " · ♥ moy ${h.avgBpm} / max ${h.maxBpm}" else "",
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        }
+                      }
                         Row {
                             TextButton(onClick = { onOpen(h.toRoute()) }) { Text("Carte") }
                             TextButton(onClick = { export(h) }) { Text(if (h.exported) "✓ S. Health" else "→ S. Health") }

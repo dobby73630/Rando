@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,6 +60,7 @@ fun WearApp() {
     var packs by remember { mutableStateOf(PackStore.all(ctx)) }
     var deleteMode by remember { mutableStateOf(false) }
     var renameMode by remember { mutableStateOf(false) }
+    var chooseFree by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pack?>(null) }
     val keyboard = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         val txt = res.data?.let { RemoteInput.getResultsFromIntent(it)?.getCharSequence("name") }?.toString()?.trim()
@@ -115,9 +117,56 @@ fun WearApp() {
         return
     }
 
+    // choix du fond de carte pour une rando libre (découverte, sans itinéraire)
+    if (chooseFree) {
+        BackHandler { chooseFree = false }
+        Scaffold(timeText = { TimeText() }) {
+            ScalingLazyColumn(Modifier.fillMaxSize()) {
+                item { Text("Rando libre", style = MaterialTheme.typography.title3, color = Color(0xFF8BD17C)) }
+                item { Text("Sur quelle carte ?", style = MaterialTheme.typography.caption2, textAlign = TextAlign.Center) }
+                items(packs, key = { "f" + it.id }) { p ->
+                    Chip(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            chooseFree = false
+                            ctx.startActivity(Intent(ctx, MapActivity::class.java).putExtra("pack", p.id).putExtra("free", true))
+                        },
+                        label = { Text(p.name, maxLines = 2) },
+                        icon = { Text("🗺️") },
+                        colors = ChipDefaults.secondaryChipColors(),
+                    )
+                }
+                item {
+                    Chip(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            chooseFree = false
+                            ctx.startActivity(Intent(ctx, MapActivity::class.java).putExtra("free", true))
+                        },
+                        label = { Text("Sans carte") },
+                        secondaryLabel = { Text("trace + stats seulement") },
+                        icon = { Text("🧭") },
+                        colors = ChipDefaults.secondaryChipColors(),
+                    )
+                }
+            }
+        }
+        return
+    }
+
     Scaffold(timeText = { TimeText() }) {
         ScalingLazyColumn(Modifier.fillMaxSize()) {
-            item { Text("Carte Rando", style = MaterialTheme.typography.title3) }
+            item { Text("⛰️ Carte Rando", style = MaterialTheme.typography.title3, color = Color(0xFF8BD17C)) }
+            item {
+                Chip(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { if (packs.isEmpty()) ctx.startActivity(Intent(ctx, MapActivity::class.java).putExtra("free", true)) else chooseFree = true },
+                    label = { Text("Rando libre") },
+                    secondaryLabel = { Text("découverte, sans itinéraire") },
+                    icon = { Text("▶") },
+                    colors = ChipDefaults.chipColors(backgroundColor = Color(0xFF2F5D3A)),
+                )
+            }
             if (packs.isEmpty()) {
                 item {
                     Text(
@@ -142,10 +191,11 @@ fun WearApp() {
                     },
                     label = { Text(p.name, maxLines = 2) },
                     secondaryLabel = { Text(info, maxLines = 1) },
+                    icon = { Text(if (p.route.isNotEmpty()) "🥾" else "🗺️") },
                     colors = when {
                         deleteMode -> ChipDefaults.chipColors(backgroundColor = Color(0xFF6B1F1F))
                         renameMode -> ChipDefaults.chipColors(backgroundColor = Color(0xFF1F4B6B))
-                        else -> ChipDefaults.primaryChipColors()
+                        else -> ChipDefaults.chipColors(backgroundColor = Color(0xFF3A3F3A))
                     },
                 )
             }

@@ -165,6 +165,18 @@ object PackBuilder {
                 put("ascent", req.route.climb.first)
             }
         }
+        // repères perso + points d'intérêt OSM (eau, refuges, sommets…) autour du tracé
+        val marks = JSONArray()
+        req.route?.markers?.forEach { marks.put(it.toJson()) }
+        if (box != null) runCatching {
+            val all = Pois.fetch(box)
+            val near = if (pts.size >= 2) {
+                val sample = pts.filterIndexed { i, _ -> i % maxOf(1, pts.size / 400) == 0 }
+                all.filter { m -> sample.any { Geo.dist(it.lat, it.lon, m.lat, m.lon) < req.corridorM } }
+            } else all
+            near.take(300).forEach { marks.put(it.toJson()) }
+        }
+        meta.put("pois", marks)
         File(dir, "meta.json").writeText(meta.toString())
         dir
     }

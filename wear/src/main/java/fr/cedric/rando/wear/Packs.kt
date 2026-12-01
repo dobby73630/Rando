@@ -12,6 +12,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import java.io.File
 
+/** Repère / point d'intérêt (eau, refuge, sommet…) envoyé avec la carte. */
+data class WMark(val lat: Double, val lon: Double, val type: String, val name: String) {
+    val icon get() = when (type) {
+        "eau", "source" -> "💧"; "bivouac" -> "⛺"; "rdv" -> "📍"; "photo" -> "📷"; "repas" -> "🥪"
+        "danger" -> "⚠️"; "refuge" -> "🏠"; "sommet" -> "⛰️"; "parking" -> "🅿️"; "vue" -> "👀"; "abri" -> "⛱️"
+        else -> "⭐"
+    }
+}
+
 data class PackLayer(val key: String, val label: String, val file: String, val minZ: Int, val maxZ: Int)
 
 /** Un paquet reçu du téléphone : carte(s) hors ligne + tracé éventuel. */
@@ -25,6 +34,7 @@ data class Pack(
     val distance: Double,
     val ascent: Double,
     val dir: File,
+    val pois: List<WMark> = emptyList(),
 ) {
     val sizeMb: Double get() = (dir.listFiles()?.sumOf { it.length() } ?: 0L) / 1_048_576.0
 }
@@ -81,6 +91,9 @@ object PackStore {
             base.bbox?.let { put("bbox", org.json.JSONArray(listOf(it.south, it.west, it.north, it.east))) }
             put("route", route)
             put("distance", Geo.length(pts)); put("ascent", Geo.climb(pts).first)
+            put("pois", org.json.JSONArray().apply {
+                base.pois.forEach { m -> put(org.json.JSONArray().apply { put(m.lat); put(m.lon); put(m.type); put(m.name) }) }
+            })
         }
         File(dir, "meta.json").writeText(meta.toString())
         version.value++
@@ -115,6 +128,11 @@ object PackStore {
             id = o.getString("id"), name = o.optString("name", "Carte"), created = o.optLong("created"),
             layers = layers, bbox = bb, route = route,
             distance = o.optDouble("distance", Geo.length(route)), ascent = o.optDouble("ascent", 0.0), dir = dir,
+            pois = o.optJSONArray("pois")?.let { a ->
+                (0 until a.length()).mapNotNull { i ->
+                    runCatching { val m = a.getJSONArray(i); WMark(m.getDouble(0), m.getDouble(1), m.optString(2), m.optString(3)) }.getOrNull()
+                }
+            } ?: emptyList(),
         )
     }
 }

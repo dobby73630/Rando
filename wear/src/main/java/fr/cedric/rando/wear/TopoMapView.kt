@@ -45,6 +45,10 @@ class TopoMapView(context: Context) : View(context) {
     private var routeX = DoubleArray(0)
     private var routeY = DoubleArray(0)
     private var homeArmedUntil = 0L
+    private var pois: List<WMark> = emptyList()
+    private var lastMsg = 0L
+    private val poiText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 26f; textAlign = Paint.Align.CENTER }
+    private val poiBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xEEFFFFFF.toInt() }
     /** Page de données plein écran (temps, cardio, altitude…). */
     private var dataPage = false
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF9E9E9E.toInt(); textSize = 20f; textAlign = Paint.Align.CENTER }
@@ -136,6 +140,7 @@ class TopoMapView(context: Context) : View(context) {
     fun setPack(p: Pack) {
         layers.forEach { it.second.close() }
         pack = p
+        pois = p.pois
         layers = p.layers.mapNotNull { l ->
             runCatching { l to MbTiles(java.io.File(p.dir, l.file)) }.getOrNull()
         }
@@ -188,6 +193,7 @@ class TopoMapView(context: Context) : View(context) {
 
     /** Appelé à chaque nouvelle position. */
     fun onFix() {
+        Nav.message.value?.let { (t, at) -> if (at > lastMsg) { lastMsg = at; say(t) } }
         val f = Nav.fix.value ?: return
         if (follow) { cx = wx(f.lon); cy = wy(f.lat) }
         invalidate()
@@ -277,6 +283,14 @@ class TopoMapView(context: Context) : View(context) {
                 if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
             }
             c.drawPath(p, crumbPaint)
+        }
+        // points d'intérêt et repères (icône toujours à l'endroit, même carte tournée)
+        if (zoom >= 13 && !ambient) pois.forEach { m ->
+            val x = ((wx(m.lon) - cx) * s).toFloat(); val y = ((wy(m.lat) - cy) * s).toFloat()
+            c.save(); c.translate(x, y); c.rotate(mapBearing)
+            c.drawCircle(0f, 0f, 18f, poiBg)
+            c.drawText(m.icon, 0f, 9f, poiText)
+            c.restore()
         }
         val r = Nav.route.value ?: return
         if (r !== routeFor) {
@@ -474,7 +488,7 @@ class TopoMapView(context: Context) : View(context) {
         val fl = flash
         if (fl != null && System.currentTimeMillis() < flashUntil) {
             val tw = smallText.measureText(fl) + 30f
-            c.drawRoundRect(RectF(cxs - tw / 2, h * 0.36f, cxs + tw / 2, h * 0.36f + 40f), 20f, 20f, redPill)
+            c.drawRoundRect(RectF(cxs - tw / 2, h * 0.36f, cxs + tw / 2, h * 0.36f + 40f), 20f, 20f, pill)
             c.drawText(fl, cxs, h * 0.36f + 28f, smallText)
             main.postDelayed({ invalidate() }, flashUntil - System.currentTimeMillis() + 50)
         }
@@ -546,7 +560,7 @@ class TopoMapView(context: Context) : View(context) {
         }
     }
 
-    private fun say(msg: String) { flash = msg; flashUntil = System.currentTimeMillis() + 3000; invalidate() }
+    fun say(msg: String) { flash = msg; flashUntil = System.currentTimeMillis() + 3000; invalidate() }
 
     private fun buttons(w: Float, h: Float): List<Btn> {
         val r = w * 0.085f

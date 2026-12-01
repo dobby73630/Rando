@@ -157,15 +157,54 @@ object Nav {
         synchronized(breadcrumb) { breadcrumb.clear() }
     }
 
-    private fun activate(r: ActiveRoute?) {
+    private fun activate(r: ActiveRoute?, startIdx: Int = 0) {
         route.value = r
-        lastIdx = 0; off = false; arrivedNotified = false; lastLeg = 0
+        lastIdx = startIdx; off = false; arrivedNotified = false; lastLeg = 0; offSince = 0
         progress.value = null
         fix.value?.let { f -> if (r != null) progress.value = compute(r, f.lat, f.lon) }
         tick.value = tick.value + 1
     }
 
     val returning get() = route.value?.isReturn == true
+
+    // ---------- recalcul automatique quand on quitte le tracé ----------
+    var autoReroute = true
+    @Volatile var rerouting = false
+    private var offSince = 0L
+    private var lastReroute = 0L
+    /** Message court à afficher sur la carte (texte, heure). */
+    val message = MutableStateFlow<Pair<String, Long>?>(null)
+
+    fun say(text: String) { message.value = text to System.currentTimeMillis() }
+
+    /** Hors tracé depuis 20 s ? Retourne (position, index cible ~300 m plus loin sur le tracé). */
+    fun rerouteTarget(): Pair<TP, Int>? {
+        if (!autoReroute || rerouting) return null
+        val r = route.value ?: return null
+        val p = progress.value ?: return null
+        val f = fix.value ?: return null
+        val now = System.currentTimeMillis()
+        if (!p.isOff) { offSince = 0; return null }
+        if (offSince == 0L) offSince = now
+        if (now - offSince < 20_000 || now - lastReroute < 90_000) return null
+        lastReroute = now
+        val want = r.cum[p.index] + 300
+        var j = p.index + 1
+        while (j < r.n - 1 && r.cum[j] < want) j++
+        return TP(f.lat, f.lon, f.altitude ?: Double.NaN) to j.coerceAtMost(r.n - 1)
+    }
+
+    /** Remplace la portion devant nous par le chemin recalculé (on garde ce qui est derrière). */
+    fun applyReroute(path: List<TP>, targetIdx: Int) {
+        val r = route.value ?: return
+        val p = progress.value ?: return
+        val prefix = r.pts.subList(0, (p.index + 1).coerceAtMost(r.n))
+        val rest = if (targetIdx + 1 < r.n) r.pts.subList(targetIdx + 1, r.n) else emptyList()
+        val nr = ActiveRoute(prefix + path + rest, r.isReturn)
+        if (!r.isReturn) original = nr
+        activate(nr, prefix.size)
+        say("Itinéraire recalculé")
+    }
 
     /**
      * Retour au départ : on reprend le tracé à l'envers depuis l'endroit où l'on est
@@ -479,7 +518,24 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         }
     }
 
+    private val rerouteExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     override fun onLocationChanged(location: Location) {
+        Nav.rerouteTarget()?.let { (here, j) ->
+            val target = Nav.route.value?.pts?.getOrNull(j)
+            if (target != null) {
+                Nav.rerouting = true
+                Nav.say("Recalcul de l'itinéraire…")
+                rerouteExec.execute {
+                    val path = runCatching { WearRouter.route(here, target) }.getOrNull()
+                    android.os.Handler(Looper.getMainLooper()).post {
+                        Nav.rerouting = false
+                        if (path != null) { Nav.applyReroute(path, j); vibrate(longArrayOf(0, 150, 100, 150)) }
+                        else Nav.say("Pas de réseau : rejoins le tracé")
+                    }
+                }
+            }
+        }
         when (Nav.onLocation(location)) {
             Nav.Alert.OFF_ROUTE -> vibrate(longArrayOf(0, 400, 150, 400, 150, 400))
             Nav.Alert.BACK_ON -> vibrate(longArrayOf(0, 120, 100, 120))
