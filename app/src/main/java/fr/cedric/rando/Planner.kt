@@ -73,6 +73,9 @@ class RouteOverlay : Overlay() {
         style = Paint.Style.STROKE; strokeWidth = 8f; color = 0xFFE0218A.toInt()
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
+    private val downLine = Paint(line).apply { color = 0xFF1C7ED6.toInt() }
+    private var slope = BooleanArray(0)
+    private var slopeFor: List<TP>? = null
     private val dotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
     private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 5f; color = 0xFF2F5D3A.toInt() }
     private val startFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F9E44.toInt() }
@@ -83,13 +86,19 @@ class RouteOverlay : Overlay() {
         val pj = mapView.projection
         val pt = Point()
         if (points.size >= 2) {
-            val path = Path()
-            points.forEachIndexed { i, p ->
-                pj.toPixels(GeoPoint(p.lat, p.lon), pt)
-                if (i == 0) path.moveTo(pt.x.toFloat(), pt.y.toFloat()) else path.lineTo(pt.x.toFloat(), pt.y.toFloat())
+            if (slopeFor !== points) { slope = Geo.slopeUp(points); slopeFor = points }
+            val xs = FloatArray(points.size); val ys = FloatArray(points.size)
+            points.forEachIndexed { i, p -> pj.toPixels(GeoPoint(p.lat, p.lon), pt); xs[i] = pt.x.toFloat(); ys[i] = pt.y.toFloat() }
+            val all = Path().apply { moveTo(xs[0], ys[0]); for (i in 1 until xs.size) lineTo(xs[i], ys[i]) }
+            c.drawPath(all, casing)
+            // tronçons qui montent en magenta, qui descendent en bleu
+            var i = 0
+            while (i < slope.size) {
+                val u = slope[i]
+                val path = Path().apply { moveTo(xs[i], ys[i]) }
+                while (i < slope.size && slope[i] == u) { path.lineTo(xs[i + 1], ys[i + 1]); i++ }
+                c.drawPath(path, if (u) line else downLine)
             }
-            c.drawPath(path, casing)
-            c.drawPath(path, line)
         }
         waypoints.forEachIndexed { i, p ->
             pj.toPixels(GeoPoint(p.lat, p.lon), pt)

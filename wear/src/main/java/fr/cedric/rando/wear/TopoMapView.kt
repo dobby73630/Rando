@@ -40,8 +40,13 @@ class TopoMapView(context: Context) : View(context) {
     private var pack: Pack? = null
     private var layers: List<Pair<PackLayer, MbTiles>> = emptyList()
     private var layerIdx = 0
-    private var routeX = DoubleArray(0)   // coordonnées « monde » 0..1 (Web Mercator)
+    // coordonnées « monde » 0..1 (Web Mercator) du tracé actif, recalculées s'il change
+    private var routeFor: ActiveRoute? = null
+    private var routeX = DoubleArray(0)
     private var routeY = DoubleArray(0)
+    private var homeArmedUntil = 0L
+    private var flash: String? = null
+    private var flashUntil = 0L
 
     // ---- vue ----
     private var cx = 0.5      // centre en coordonnées monde
@@ -77,11 +82,11 @@ class TopoMapView(context: Context) : View(context) {
     private val bg = 0xFFEDE9DC.toInt()
     private val casing = stroke(0xFFFFFFFF.toInt(), 11f)
     private val routePaint = stroke(0xFFE0218A.toInt(), 7f)
-    private val donePaint = stroke(0xFF9C6A86.toInt(), 6f)
-    private val crumbPaint = stroke(0xFF1C7ED6.toInt(), 4f)
-    private val arrowFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1C7ED6.toInt() }
+    private val downPaint = stroke(0xFF1C7ED6.toInt(), 7f)
+    private val crumbPaint = stroke(0x99545454.toInt(), 3f)
+    private val arrowFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF111111.toInt() }
     private val arrowEdge = stroke(0xFFFFFFFF.toInt(), 4f)
-    private val accPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x331C7ED6 }
+    private val accPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33111111 }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt(); textSize = 30f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD
     }
@@ -117,10 +122,8 @@ class TopoMapView(context: Context) : View(context) {
         }
         layerIdx = 0
         updateZoomLimits()
-        routeX = DoubleArray(p.route.size) { wx(p.route[it].lon) }
-        routeY = DoubleArray(p.route.size) { wy(p.route[it].lat) }
         val b = p.bbox ?: Geo.bbox(p.route)
-        if (p.route.isNotEmpty()) { cx = routeX[0]; cy = routeY[0] }
+        if (p.route.isNotEmpty()) { cx = wx(p.route[0].lon); cy = wy(p.route[0].lat) }
         else if (b != null) { cx = wx((b.west + b.east) / 2); cy = wy((b.north + b.south) / 2) }
         zoom = 15.0.coerceIn(minZoom, maxZoom)
         clearTiles()
@@ -240,7 +243,6 @@ class TopoMapView(context: Context) : View(context) {
     }
 
     private fun drawRoute(c: Canvas, s: Double) {
-        val n = routeX.size
         // trace réellement parcourue
         val crumb = synchronized(Nav.breadcrumb) { Nav.breadcrumb.toList() }
         if (crumb.size >= 2) {
@@ -251,22 +253,49 @@ class TopoMapView(context: Context) : View(context) {
             }
             c.drawPath(p, crumbPaint)
         }
-        if (n < 2) return
-        val doneIdx = (Nav.progress.value?.index ?: -1).coerceAtMost(n - 1)
-        val all = Path(); val done = Path()
-        for (i in 0 until n) {
-            val x = ((routeX[i] - cx) * s).toFloat(); val y = ((routeY[i] - cy) * s).toFloat()
-            if (i == 0) all.moveTo(x, y) else all.lineTo(x, y)
-            if (i <= doneIdx + 1) { if (i == 0) done.moveTo(x, y) else done.lineTo(x, y) }
+        val r = Nav.route.value ?: return
+        if (r !== routeFor) {
+            routeFor = r
+            routeX = DoubleArray(r.n) { wx(r.lon[it]) }
+            routeY = DoubleArray(r.n) { wy(r.lat[it]) }
         }
+        val n = r.n
+        if (n < 2) return
+        // on ne dessine que ce qui reste à faire sur l'étape en cours (aller OU retour)
+        val pr = Nav.progress.value
+        val from = pr?.index ?: 0
+        val leg = pr?.leg ?: 0
+        val to = r.legEnds[leg]
+        if (to <= from) return
+        fun sx(i: Int) = ((routeX[i] - cx) * s).toFloat()
+        fun sy(i: Int) = ((routeY[i] - cy) * s).toFloat()
+        // point de départ = position projetée sur le tracé
+        val t = pr?.t ?: 0.0
+        val x0 = ((routeX[from] + (routeX[from + 1] - routeX[from]) * t - cx) * s).toFloat()
+        val y0 = ((routeY[from] + (routeY[from + 1] - routeY[from]) * t - cy) * s).toFloat()
+
+        val all = Path().apply { moveTo(x0, y0); for (i in from + 1..to) lineTo(sx(i), sy(i)) }
         c.drawPath(all, casing)
-        c.drawPath(all, routePaint)
-        if (doneIdx >= 0) c.drawPath(done, donePaint)
-        // départ / arrivée
-        val sx = ((routeX[0] - cx) * s).toFloat(); val sy = ((routeY[0] - cy) * s).toFloat()
-        c.drawCircle(sx, sy, 9f, casing); c.drawCircle(sx, sy, 8f, startPaint)
-        val ex = ((routeX[n - 1] - cx) * s).toFloat(); val ey = ((routeY[n - 1] - cy) * s).toFloat()
-        c.drawCircle(ex, ey, 9f, casing); c.drawCircle(ex, ey, 8f, endPaint)
+        // tronçons par couleur (montée magenta / descente bleu), du plus loin au plus proche
+        // pour que le prochain passage soit dessiné par-dessus en cas de chevauchement
+        val runs = ArrayList<Triple<Int, Int, Boolean>>()
+        var i = from
+        while (i < to) {
+            val u = r.up[i]
+            val a = i
+            while (i < to && r.up[i] == u) i++
+            runs.add(Triple(a, i, u))
+        }
+        for (k in runs.indices.reversed()) {
+            val (a, b, u) = runs[k]
+            val p = Path()
+            if (a == from) p.moveTo(x0, y0) else p.moveTo(sx(a), sy(a))
+            for (j in a + 1..b) p.lineTo(sx(j), sy(j))
+            c.drawPath(p, if (u) routePaint else downPaint)
+        }
+        // départ (tant qu'on n'est pas parti) / fin de l'étape
+        if (pr == null) { c.drawCircle(sx(0), sy(0), 9f, casing); c.drawCircle(sx(0), sy(0), 8f, startPaint) }
+        c.drawCircle(sx(to), sy(to), 10f, casing); c.drawCircle(sx(to), sy(to), 9f, if (r.isReturn) startPaint else endPaint)
     }
 
     private fun drawPosition(c: Canvas, s: Double) {
@@ -303,13 +332,26 @@ class TopoMapView(context: Context) : View(context) {
         var bgPaint = pill
         when {
             f == null -> { line1 = "Recherche GPS…"; line2 = null }
-            p == null -> { line1 = if (routeX.isEmpty()) "Carte seule" else "…"; line2 = layerLabel }
-            p.arrived -> { line1 = "Arrivée !"; line2 = null; bgPaint = greenPill }
+            p == null -> { line1 = if (Nav.route.value == null) "Carte seule" else "…"; line2 = layerLabel }
+            p.arrived -> { line1 = if (Nav.returning) "De retour !" else "Arrivée !"; line2 = null; bgPaint = greenPill }
             p.isOff -> { line1 = "Hors tracé"; line2 = "${p.offRoute.toInt()} m du tracé"; bgPaint = redPill }
             else -> {
-                line1 = "Reste ${Geo.fmtKm(p.remaining)}"
-                line2 = "↗ ${p.remainingAscent.toInt()} m · fait ${Geo.fmtKm(p.done)}"
+                val r = Nav.route.value
+                val prefix = when {
+                    Nav.returning -> "⌂ "
+                    r != null && r.isOutAndBack -> if (p.leg == 0) "Aller · " else "Retour · "
+                    else -> "Reste "
+                }
+                line1 = prefix + Geo.fmtKm(p.legRemaining)
+                line2 = "↗ ${p.legUp.toInt()} m   ↘ ${p.legDown.toInt()} m"
             }
+        }
+        val fl = flash
+        if (fl != null && System.currentTimeMillis() < flashUntil) {
+            val tw = smallText.measureText(fl) + 30f
+            c.drawRoundRect(RectF(cxs - tw / 2, h * 0.36f, cxs + tw / 2, h * 0.36f + 40f), 20f, 20f, redPill)
+            c.drawText(fl, cxs, h * 0.36f + 28f, smallText)
+            main.postDelayed({ invalidate() }, flashUntil - System.currentTimeMillis() + 50)
         }
         if (!controlsVisible) {
             val tw = maxOf(text.measureText(line1), line2?.let { smallText.measureText(it) } ?: 0f) + 36f
@@ -343,6 +385,7 @@ class TopoMapView(context: Context) : View(context) {
                     "orient" -> if (headingUp) "▲" else "N"
                     "layer" -> layers.getOrNull(layerIdx)?.first?.key?.uppercase() ?: "-"
                     "quit" -> "✕"
+                    "home" -> if (Nav.returning) "⌂✕" else "⌂"
                     "zin" -> "+"
                     "zout" -> "−"
                     else -> ""
@@ -354,10 +397,13 @@ class TopoMapView(context: Context) : View(context) {
         }
     }
 
+    private fun say(msg: String) { flash = msg; flashUntil = System.currentTimeMillis() + 3000; invalidate() }
+
     private fun buttons(w: Float, h: Float): List<Btn> {
         val r = w * 0.085f
         val list = mutableListOf(
             Btn("quit", w / 2, h * 0.14f, r),
+            Btn("home", w * 0.28f, h * 0.24f, r),
             Btn("zin", w * 0.86f, h * 0.5f, r),
             Btn("zout", w * 0.14f, h * 0.5f, r),
             Btn("center", w * 0.30f, h * 0.80f, r),
@@ -375,6 +421,14 @@ class TopoMapView(context: Context) : View(context) {
             "zin" -> zoomBy(1.0)
             "zout" -> zoomBy(-1.0)
             "quit" -> onQuit?.invoke()
+            "home" -> {
+                val now = System.currentTimeMillis()
+                if (Nav.returning) { Nav.toggleReturn(); say("Retour annulé") }
+                else if (now < homeArmedUntil) {
+                    homeArmedUntil = 0
+                    if (Nav.toggleReturn()) { recenter(); say("Retour au départ") } else say("Pas encore de position GPS")
+                } else { homeArmedUntil = now + 3000; say("Retour au départ ? Touche ⌂") }
+            }
         }
         controlsUntil = System.currentTimeMillis() + 5000
         invalidate()

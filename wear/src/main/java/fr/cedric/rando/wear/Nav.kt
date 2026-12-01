@@ -40,32 +40,86 @@ data class NavFix(
 )
 
 data class Progress(
-    val done: Double,         // mètres parcourus le long du tracé
-    val remaining: Double,
-    val remainingAscent: Double,
+    val done: Double,         // mètres parcourus le long du tracé actif
+    val legRemaining: Double, // reste jusqu'à la fin de l'étape en cours (aller OU retour)
+    val legUp: Double,        // D+ restant sur l'étape
+    val legDown: Double,      // D- restant sur l'étape
+    val totalRemaining: Double,
+    val leg: Int,
     val offRoute: Double,     // distance au tracé (m)
-    val index: Int,           // segment le plus proche
+    val index: Int,           // tronçon le plus proche
+    val t: Double,            // position dans ce tronçon (0..1)
     val isOff: Boolean,
     val arrived: Boolean,
 )
+
+/** Tracé suivi, avec tout ce qu'il faut pré-calculé (distances, D+/D-, pentes, étapes). */
+class ActiveRoute(val pts: List<TP>, val isReturn: Boolean = false) {
+    val n = pts.size
+    val lat = DoubleArray(n) { pts[it].lat }
+    val lon = DoubleArray(n) { pts[it].lon }
+    val cum = DoubleArray(n)
+    val cumUp = DoubleArray(n)
+    val cumDown = DoubleArray(n)
+    val up: BooleanArray = Geo.slopeUp(pts)
+    /** Index de fin de chaque étape. Aller-retour détecté → 2 étapes, sinon 1. */
+    val legEnds: IntArray
+
+    init {
+        var ref = Double.NaN
+        for (i in 1 until n) {
+            cum[i] = cum[i - 1] + Geo.dist(pts[i - 1], pts[i])
+            cumUp[i] = cumUp[i - 1]; cumDown[i] = cumDown[i - 1]
+            val e = pts[i].ele
+            if (!e.isNaN()) {
+                if (ref.isNaN()) ref = e
+                else if (e - ref >= 4) { cumUp[i] += e - ref; ref = e }
+                else if (ref - e >= 4) { cumDown[i] += ref - e; ref = e }
+            }
+        }
+        legEnds = detectOutAndBack()?.let { intArrayOf(it, n - 1) } ?: intArrayOf(maxOf(n - 1, 0))
+    }
+
+    val isOutAndBack get() = legEnds.size == 2
+
+    fun legOf(i: Int): Int = legEnds.indexOfFirst { i < it }.let { if (it < 0) legEnds.size - 1 else it }
+
+    /** Demi-tour = point le plus éloigné du départ, si le retour repasse par l'aller. */
+    private fun detectOutAndBack(): Int? {
+        if (n < 10) return null
+        var far = 0; var fd = 0.0
+        for (i in 0 until n) { val d = Geo.dist(lat[0], lon[0], lat[i], lon[i]); if (d > fd) { fd = d; far = i } }
+        if (far < n * 0.2 || far > n * 0.8 || fd < 300) return null
+        val stepOut = maxOf(1, far / 600)
+        val stepBack = maxOf(1, (n - far) / 80)
+        var tested = 0; var matched = 0
+        var j = far + stepBack
+        while (j < n) {
+            tested++
+            var i = 0
+            while (i <= far) { if (Geo.dist(lat[i], lon[i], lat[j], lon[j]) < 40) { matched++; break }; i += stepOut }
+            j += stepBack
+        }
+        return if (tested > 5 && matched >= tested * 0.7) far else null
+    }
+}
 
 /** État de navigation partagé entre le service GPS et l'écran carte. */
 object Nav {
     val fix = MutableStateFlow<NavFix?>(null)
     val progress = MutableStateFlow<Progress?>(null)
+    val route = MutableStateFlow<ActiveRoute?>(null)
     val tick = MutableStateFlow(0L)     // change à chaque nouvelle position
     val breadcrumb = ArrayList<TP>()    // trace réellement parcourue
 
     var packId: String? = null
         private set
-    private var lat = DoubleArray(0)
-    private var lon = DoubleArray(0)
-    private var cum = DoubleArray(0)    // distance cumulée
-    private var cumUp = DoubleArray(0)  // D+ cumulé
+    private var original: ActiveRoute? = null
     private var lastIdx = 0
     private var off = false
     private var lastAlert = 0L
     private var arrivedNotified = false
+    private var lastLeg = 0
 
     const val OFF_ON = 50.0   // hors tracé au-delà de 50 m
     const val OFF_BACK = 30.0 // de retour sous 30 m
@@ -73,29 +127,46 @@ object Nav {
     fun setRoute(id: String, pts: List<TP>) {
         if (id == packId) return
         packId = id
-        val n = pts.size
-        lat = DoubleArray(n) { pts[it].lat }
-        lon = DoubleArray(n) { pts[it].lon }
-        cum = DoubleArray(n); cumUp = DoubleArray(n)
-        var ref = Double.NaN
-        for (i in 1 until n) {
-            cum[i] = cum[i - 1] + Geo.dist(pts[i - 1], pts[i])
-            cumUp[i] = cumUp[i - 1]
-            val e = pts[i].ele
-            if (!e.isNaN()) {
-                if (ref.isNaN()) ref = e
-                else if (e - ref >= 4) { cumUp[i] += e - ref; ref = e } else if (ref - e >= 4) ref = e
-            }
-        }
-        lastIdx = 0; off = false; arrivedNotified = false
-        progress.value = null
+        original = if (pts.size >= 2) ActiveRoute(pts) else null
+        activate(original)
         synchronized(breadcrumb) { breadcrumb.clear() }
     }
 
+    private fun activate(r: ActiveRoute?) {
+        route.value = r
+        lastIdx = 0; off = false; arrivedNotified = false; lastLeg = 0
+        progress.value = null
+        fix.value?.let { f -> if (r != null) progress.value = compute(r, f.lat, f.lon) }
+        tick.value = tick.value + 1
+    }
+
+    val returning get() = route.value?.isReturn == true
+
+    /**
+     * Retour au départ : on reprend le tracé à l'envers depuis l'endroit où l'on est
+     * (ou la trace réellement parcourue si on n'a pas de tracé). Rappeler pour annuler.
+     */
+    fun toggleReturn(): Boolean {
+        if (returning) { activate(original); return true }
+        val f = fix.value ?: return false
+        val here = TP(f.lat, f.lon, f.altitude ?: Double.NaN)
+        val o = original
+        val p = progress.value
+        val back: List<TP> = if (o != null && p != null && !p.isOff) {
+            listOf(here) + o.pts.subList(0, p.index + 1).reversed()
+        } else {
+            val crumb = synchronized(breadcrumb) { breadcrumb.toList() }
+            if (crumb.size >= 2) listOf(here) + crumb.reversed()
+            else if (o != null) listOf(here, o.pts.first())
+            else return false
+        }
+        activate(ActiveRoute(back, isReturn = true))
+        return true
+    }
+
     fun clear() {
-        packId = null
-        lat = DoubleArray(0); lon = DoubleArray(0); cum = DoubleArray(0); cumUp = DoubleArray(0)
-        fix.value = null; progress.value = null
+        packId = null; original = null
+        route.value = null; fix.value = null; progress.value = null
         synchronized(breadcrumb) { breadcrumb.clear() }
     }
 
@@ -107,63 +178,77 @@ object Nav {
             if (l.hasAltitude()) l.altitude else null, l.time,
         )
         fix.value = f
-        if (l.accuracy < 40) synchronized(breadcrumb) {
+        if (l.accuracy < 40 && !returning) synchronized(breadcrumb) {
             val last = breadcrumb.lastOrNull()
             if (last == null || Geo.dist(last.lat, last.lon, f.lat, f.lon) > 8) breadcrumb.add(TP(f.lat, f.lon))
         }
         var alert: Alert? = null
-        if (lat.size >= 2) {
-            val p = compute(f.lat, f.lon)
+        val r = route.value
+        if (r != null) {
+            val p = compute(r, f.lat, f.lon)
             progress.value = p
             val now = System.currentTimeMillis()
             if (p.arrived && !arrivedNotified) { arrivedNotified = true; alert = Alert.ARRIVED }
             else if (p.isOff && (!off || now - lastAlert > 60_000)) { lastAlert = now; alert = Alert.OFF_ROUTE }
             else if (!p.isOff && off) alert = Alert.BACK_ON
+            else if (p.leg != lastLeg) alert = Alert.LEG
+            lastLeg = p.leg
             off = p.isOff
         }
         tick.value = tick.value + 1
         return alert
     }
 
-    private fun compute(pLat: Double, pLon: Double): Progress {
-        val n = lat.size
-        fun search(from: Int, to: Int): Triple<Int, Double, Double> {
-            var best = Double.MAX_VALUE; var bi = from; var bt = 0.0
-            val kx = 111320.0 * cos(Math.toRadians(pLat)); val ky = 110540.0
+    private fun compute(r: ActiveRoute, pLat: Double, pLon: Double): Progress {
+        val n = r.n
+        val lat = r.lat; val lon = r.lon; val cum = r.cum
+        val kx = 111320.0 * cos(Math.toRadians(pLat)); val ky = 110540.0
+        val here = cum[lastIdx.coerceIn(0, n - 1)]
+        // score = distance au tracé + pénalité si on « recule » le long du tracé :
+        // dans un aller-retour, au demi-tour on bascule bien sur le retour.
+        fun search(from: Int, to: Int, penalize: Boolean): DoubleArray {
+            var best = Double.MAX_VALUE; var bd = 0.0; var bi = from; var bt = 0.0
             for (i in from until to) {
                 val ax = (lon[i] - pLon) * kx; val ay = (lat[i] - pLat) * ky
                 val bx = (lon[i + 1] - pLon) * kx; val by = (lat[i + 1] - pLat) * ky
                 val dx = bx - ax; val dy = by - ay
                 val len2 = dx * dx + dy * dy
-                var t = if (len2 > 0) -(ax * dx + ay * dy) / len2 else 0.0
-                t = t.coerceIn(0.0, 1.0)
+                val t = (if (len2 > 0) -(ax * dx + ay * dy) / len2 else 0.0).coerceIn(0.0, 1.0)
                 val cx = ax + t * dx; val cy = ay + t * dy
                 val d = sqrt(cx * cx + cy * cy)
-                if (d < best) { best = d; bi = i; bt = t }
+                val along = cum[i] + t * (cum[i + 1] - cum[i])
+                val score = d + if (!penalize) 0.0
+                    else if (along < here) (here - along) * 0.5          // reculer
+                    else if (along > here + 150) (along - here - 150) * 0.5 // sauter loin devant
+                    else 0.0
+                if (score < best) { best = score; bd = d; bi = i; bt = t }
             }
-            return Triple(bi, best, bt)
+            return doubleArrayOf(bi.toDouble(), bd, bt)
         }
-        // d'abord autour de la dernière position connue (évite de sauter sur un autre passage d'une boucle)
-        var r = search((lastIdx - 30).coerceAtLeast(0), (lastIdx + 400).coerceAtMost(n - 1))
-        if (r.second > 80) {
-            val g = search(0, n - 1)
-            if (g.second < r.second - 20) r = g
+        var res = search((lastIdx - 30).coerceAtLeast(0), (lastIdx + 400).coerceAtMost(n - 1), true)
+        if (res[1] > 80) {
+            val g = search(0, n - 1, false)
+            if (g[1] < res[1] - 20) res = g
         }
-        val (i, d, t) = r
+        val i = res[0].toInt(); val d = res[1]; val t = res[2]
         lastIdx = i
-        val segLen = cum[i + 1] - cum[i]
-        val done = cum[i] + t * segLen
-        val remaining = (cum[n - 1] - done).coerceAtLeast(0.0)
+        val done = cum[i] + t * (cum[i + 1] - cum[i])
+        val leg = r.legOf(i)
+        val end = r.legEnds[leg]
         val isOff = if (off) d > OFF_BACK else d > OFF_ON
+        val total = (cum[n - 1] - done).coerceAtLeast(0.0)
         return Progress(
-            done = done, remaining = remaining,
-            remainingAscent = (cumUp[n - 1] - cumUp[i]).coerceAtLeast(0.0),
-            offRoute = d, index = i, isOff = isOff,
-            arrived = remaining < 40 && !isOff && cum[n - 1] > 200,
+            done = done,
+            legRemaining = (cum[end] - done).coerceAtLeast(0.0),
+            legUp = (r.cumUp[end] - r.cumUp[i]).coerceAtLeast(0.0),
+            legDown = (r.cumDown[end] - r.cumDown[i]).coerceAtLeast(0.0),
+            totalRemaining = total,
+            leg = leg, offRoute = d, index = i, t = t, isOff = isOff,
+            arrived = total < 40 && !isOff && cum[n - 1] > 200,
         )
     }
 
-    enum class Alert { OFF_ROUTE, BACK_ON, ARRIVED }
+    enum class Alert { OFF_ROUTE, BACK_ON, ARRIVED, LEG }
 }
 
 /** Service GPS au premier plan : continue de suivre (et de vibrer) écran éteint. */
@@ -216,6 +301,7 @@ class NavService : Service(), LocationListener {
             Nav.Alert.OFF_ROUTE -> vibrate(longArrayOf(0, 400, 150, 400, 150, 400))
             Nav.Alert.BACK_ON -> vibrate(longArrayOf(0, 120, 100, 120))
             Nav.Alert.ARRIVED -> vibrate(longArrayOf(0, 600, 200, 600))
+            Nav.Alert.LEG -> vibrate(longArrayOf(0, 250, 120, 250, 120, 250))
             null -> {}
         }
     }

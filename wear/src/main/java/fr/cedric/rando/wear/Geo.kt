@@ -137,6 +137,31 @@ object Geo {
         return set
     }
 
+    /**
+     * Sens de la pente de chaque tronçon i→i+1 (true = ça monte), avec une hystérésis
+     * de [h] mètres pour ignorer les petites bosses : on repère les vrais sommets et creux.
+     */
+    fun slopeUp(pts: List<TP>, h: Double = 8.0): BooleanArray {
+        val n = pts.size
+        val up = BooleanArray(maxOf(n - 1, 0)) { true }
+        if (n < 2) return up
+        val e = DoubleArray(n)
+        var last = pts.firstOrNull { !it.ele.isNaN() }?.ele ?: return up
+        for (i in 0 until n) { if (!pts[i].ele.isNaN()) last = pts[i].ele; e[i] = last }
+        fun mark(a: Int, b: Int, u: Boolean) { for (k in a until b) up[k] = u }
+        var dir = 0; var ext = 0; var lastTurn = 0
+        for (i in 1 until n) {
+            val v = e[i]
+            when (dir) {
+                0 -> if (v >= e[0] + h) { dir = 1; ext = i } else if (v <= e[0] - h) { dir = -1; ext = i }
+                1 -> if (v >= e[ext]) ext = i else if (v <= e[ext] - h) { mark(lastTurn, ext, true); lastTurn = ext; dir = -1; ext = i }
+                else -> if (v <= e[ext]) ext = i else if (v >= e[ext] + h) { mark(lastTurn, ext, false); lastTurn = ext; dir = 1; ext = i }
+            }
+        }
+        mark(lastTurn, n - 1, dir != -1)
+        return up
+    }
+
     fun fmtKm(m: Double): String =
         if (m < 1000) "${m.toInt()} m" else String.format(java.util.Locale.FRANCE, "%.1f km", m / 1000)
 }
