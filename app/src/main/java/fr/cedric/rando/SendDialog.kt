@@ -132,6 +132,8 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
                     enabled = (ign || otm) && estimate != null,
                     onClick = { PackJob.start(ctx, request()) },
                 ) { Text("Envoyer") }
+            } else if (finished && js?.resumable == true) {
+                TextButton(onClick = { PackJob.resume(ctx) }) { Text("Reprendre") }
             } else if (finished) {
                 TextButton(onClick = { PackJob.dismiss(); onClose() }) { Text("Fermer") }
             } else {
@@ -141,6 +143,7 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
         dismissButton = {
             if (running) TextButton(onClick = { PackJob.cancel(ctx) }) { Text("Annuler") }
             else if (status == null) TextButton(onClick = onClose) { Text("Annuler") }
+            else if (finished && js?.resumable == true) TextButton(onClick = { PackJob.dismiss(); onClose() }) { Text("Abandonner") }
         },
     )
 }

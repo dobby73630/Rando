@@ -197,6 +197,7 @@ fun HomeScreen(
                     Column(Modifier.padding(12.dp)) {
                         Text("⌚ ${j.name}", fontWeight = FontWeight.Bold)
                         Text(j.status, style = MaterialTheme.typography.bodySmall)
+                        if (j.finished && j.resumable) TextButton(onClick = { PackJob.resume(ctx) }) { Text("Reprendre l'envoi") }
                         if (!j.finished) {
                             val p = j.progress
                             if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth())

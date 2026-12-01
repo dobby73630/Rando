@@ -44,7 +44,13 @@ class FileServer(private val dir: File, private val token: String) {
         runCatching {
             val ins = BufferedInputStream(sock.getInputStream())
             val line = readLine(ins) ?: return@runCatching
-            while (true) { val h = readLine(ins) ?: break; if (h.isEmpty()) break }
+            var from = 0L
+            while (true) {
+                val h = readLine(ins) ?: break
+                if (h.isEmpty()) break
+                // reprise : « Range: bytes=N- »
+                if (h.lowercase().startsWith("range:")) from = h.substringAfter("=").substringBefore("-").trim().toLongOrNull() ?: 0L
+            }
             val path = line.split(" ").getOrNull(1) ?: ""
             val parts = path.trim('/').split("/")
             val out = sock.getOutputStream()
@@ -53,8 +59,12 @@ class FileServer(private val dir: File, private val token: String) {
                 out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                 return@runCatching
             }
-            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ${f.length()}\r\nConnection: close\r\n\r\n".toByteArray())
-            f.inputStream().use { fi ->
+            if (from >= f.length()) from = 0
+            val head = if (from > 0) "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $from-${f.length() - 1}/${f.length()}\r\n" else "HTTP/1.1 200 OK\r\n"
+            out.write("${head}Content-Type: application/octet-stream\r\nContent-Length: ${f.length() - from}\r\nConnection: close\r\n\r\n".toByteArray())
+            served.addAndGet(from)
+            java.io.FileInputStream(f).use { fi ->
+                fi.channel.position(from)
                 val buf = ByteArray(128 * 1024)
                 while (true) {
                     val n = fi.read(buf); if (n < 0) break

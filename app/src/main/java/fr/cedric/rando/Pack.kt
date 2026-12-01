@@ -32,6 +32,7 @@ data class PackRequest(
     val minZ: Int = 8,
     val maxZ: Int,
     val wifi: Boolean = true,
+    val resume: Boolean = false,
 )
 
 sealed class PackProgress {
@@ -43,6 +44,9 @@ sealed class PackProgress {
 
 const val PATH_PREFIX = "/rando/"
 const val PATH_ACK = "/rando-ack/"
+const val PATH_RESET = "/rando-reset/"  // tél → montre : nouvel envoi, repartir de zéro
+const val PATH_HAVE = "/rando-have/"    // tél → montre : qu'as-tu déjà ?
+const val PATH_HAS = "/rando-has/"      // montre → tél : réponse
 
 /** Écritures SQLite sans fsync à chaque tuile (beaucoup plus rapide). */
 fun fast(db: SQLiteDatabase) {
@@ -97,7 +101,10 @@ object PackBuilder {
 
     /** Télécharge les tuiles et construit un fichier MBTiles par fond de carte. */
     suspend fun build(ctx: Context, req: PackRequest, onProgress: (PackProgress) -> Unit): File = withContext(Dispatchers.IO) {
-        val dir = File(ctx.cacheDir, "packs/${req.id}").apply { deleteRecursively(); mkdirs() }
+        val dir = File(ctx.cacheDir, "packs/${req.id}")
+        // reprise : les cartes sont déjà prêtes (meta.json est écrit en dernier)
+        if (req.resume && File(dir, "meta.json").exists()) return@withContext dir
+        dir.deleteRecursively(); dir.mkdirs()
         val layersJson = JSONArray()
         for (layer in req.layers) {
             val keys = tiles(req, layer).toList()
@@ -164,9 +171,11 @@ object PackBuilder {
 
     /** Envoie le dossier à la montre (tuiles d'abord, meta.json en dernier) puis attend l'accusé. */
     /** Wi-Fi d'abord (rapide), Bluetooth en secours. */
-    suspend fun send(ctx: Context, packId: String, dir: File, useWifi: Boolean, onProgress: (PackProgress) -> Unit): Boolean = withContext(Dispatchers.IO) {
+    suspend fun send(ctx: Context, packId: String, dir: File, useWifi: Boolean, resume: Boolean, onProgress: (PackProgress) -> Unit): Boolean = withContext(Dispatchers.IO) {
         val nodes = Wearable.getNodeClient(ctx).connectedNodes.await()
         if (nodes.isEmpty()) throw IllegalStateException("Aucune montre connectée")
+        // nouvel envoi : la montre oublie une éventuelle ancienne version de ce paquet
+        if (!resume) runCatching { Wearable.getMessageClient(ctx).sendMessage(nodes.first().id, PATH_RESET + packId, ByteArray(0)).await() }
         if (useWifi) {
             // 1) Wi-Fi direct (point d'accès privé du téléphone) 2) même réseau Wi-Fi 3) Bluetooth
             for (direct in listOf(true, false)) {
@@ -185,37 +194,96 @@ object PackBuilder {
         sendBluetooth(ctx, packId, dir, onProgress)
     }
 
+    /**
+     * Envoi Bluetooth reprenable : on demande à la montre ce qu'elle a déjà reçu
+     * et on n'envoie que la suite. Si la liaison coupe, on attend qu'elle revienne.
+     */
     private suspend fun sendBluetooth(ctx: Context, packId: String, dir: File, onProgress: (PackProgress) -> Unit): Boolean = withContext(Dispatchers.IO) {
-        val nodes = Wearable.getNodeClient(ctx).connectedNodes.await()
-        if (nodes.isEmpty()) throw IllegalStateException("Aucune montre connectée")
         val channels = Wearable.getChannelClient(ctx)
         val files = dir.listFiles()!!.sortedBy { if (it.name == "meta.json") 1 else 0 }
-        for (node in nodes) {
-            for (f in files) {
-                val ch = channels.openChannel(node.id, "$PATH_PREFIX$packId/${f.name}").await()
-                val out = channels.getOutputStream(ch).await()
-                val total = f.length().coerceAtLeast(1)
-                var sent = 0L
-                var lastPct = -1
-                f.inputStream().use { ins ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = ins.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        sent += n
-                        val pct = (sent * 100 / total).toInt()
-                        if (pct != lastPct) { lastPct = pct; onProgress(PackProgress.Send(f.name, pct)) }
-                    }
+        val total = files.sumOf { it.length() }.coerceAtLeast(1)
+        var lostSince = 0L
+        while (true) {
+            val node = waitForWatch(ctx, onProgress)
+            try {
+                val have = askWatch(ctx, node, packId, files)
+                if (files.all { (have[it.name] ?: 0L) >= it.length() } && have["complete"] == 1L) {
+                    dir.deleteRecursively(); return@withContext true
                 }
-                out.flush()
-                out.close()
+                var doneBefore = files.sumOf { minOf(have[it.name] ?: 0L, it.length()) }
+                for (f in files) {
+                    val off = have[f.name] ?: 0L
+                    if (off >= f.length()) continue
+                    val ch = channels.openChannel(node, "$PATH_PREFIX$packId/${f.name}?off=$off&size=${f.length()}").await()
+                    val out = channels.getOutputStream(ch).await()
+                    var sent = 0L
+                    var lastPct = -1
+                    java.io.RandomAccessFile(f, "r").use { raf ->
+                        raf.seek(off)
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = raf.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            sent += n
+                            val pct = ((doneBefore + sent) * 1000 / total).toInt()
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(PackProgress.Status(
+                                    "Envoi Bluetooth : ${(doneBefore + sent) / 1_048_576} / ${total / 1_048_576} Mo", pct / 1000f,
+                                ))
+                            }
+                        }
+                    }
+                    out.flush(); out.close()
+                    doneBefore += f.length() - off
+                }
+                onProgress(PackProgress.WaitAck)
+                val ok = withTimeoutOrNull(90_000) { waitAck(ctx, packId) } ?: false
+                if (ok) { dir.deleteRecursively(); return@withContext true }
+                // pas d'accusé : on refait le point avec la montre
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (lostSince == 0L) lostSince = System.currentTimeMillis()
+                onProgress(PackProgress.Status("Liaison avec la montre perdue : reprise dès qu'elle revient…", null))
+                delay(4000)
             }
         }
-        onProgress(PackProgress.WaitAck)
-        val ok = withTimeoutOrNull(90_000) { waitAck(ctx, packId) } ?: false
-        if (ok) dir.deleteRecursively()
-        ok
+        @Suppress("UNREACHABLE_CODE") false
+    }
+
+    /** Attend qu'une montre soit joignable (au plus 20 min), en indiquant qu'on patiente. */
+    private suspend fun waitForWatch(ctx: Context, onProgress: (PackProgress) -> Unit): String {
+        val limit = System.currentTimeMillis() + 20 * 60_000
+        var warned = false
+        while (true) {
+            val nodes = runCatching { Wearable.getNodeClient(ctx).connectedNodes.await() }.getOrDefault(emptyList())
+            val n = nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull()
+            if (n != null) return n.id
+            if (System.currentTimeMillis() > limit) throw IllegalStateException("montre hors de portée — touche « Reprendre » plus tard")
+            if (!warned) { warned = true; onProgress(PackProgress.Status("Montre hors de portée : rapproche-toi, l'envoi reprendra tout seul…", null)) }
+            delay(5000)
+        }
+    }
+
+    /** Demande à la montre combien d'octets elle a déjà de chaque fichier. */
+    private suspend fun askWatch(ctx: Context, node: String, packId: String, files: List<File>): Map<String, Long> {
+        val client = Wearable.getMessageClient(ctx)
+        val reply = kotlinx.coroutines.CompletableDeferred<ByteArray>()
+        val listener = MessageClient.OnMessageReceivedListener { ev ->
+            if (ev.path == PATH_HAS + packId) reply.complete(ev.data)
+        }
+        client.addListener(listener)
+        try {
+            val req = JSONArray().apply { files.forEach { put(it.name) } }
+            client.sendMessage(node, PATH_HAVE + packId, req.toString().toByteArray()).await()
+            val data = withTimeoutOrNull(20_000) { reply.await() } ?: throw IllegalStateException("la montre ne répond pas")
+            val o = JSONObject(String(data))
+            return o.keys().asSequence().associateWith { o.getLong(it) }
+        } finally {
+            client.removeListener(listener)
+        }
     }
 
     private suspend fun waitAck(ctx: Context, packId: String): Boolean = suspendCancellableCoroutine { cont ->

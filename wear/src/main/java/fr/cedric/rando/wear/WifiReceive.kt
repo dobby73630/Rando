@@ -127,12 +127,17 @@ class WifiReceiveService : Service() {
                 ?: throw IllegalStateException(if (ssid.isNotEmpty()) "la montre n'a pas rejoint le Wi-Fi direct" else "la montre ne trouve pas de Wi-Fi connu")
             val id = o.getString("id")
             val dir = File(PackStore.root(this), id).apply { mkdirs() }
-            File(dir, "meta.json").delete()
             val ips = o.getJSONArray("ips").let { a -> (0 until a.length()).map { a.getString(it) } }
             val port = o.getInt("port"); val token = o.getString("token")
             val files = o.getJSONArray("files").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
             val total = files.sumOf { it.getLong("size") }.coerceAtLeast(1)
             var doneBytes = 0L
+            // déjà reçus (envoi repris) : on ne les retélécharge pas
+            fun have(f: JSONObject): Boolean {
+                val fin = File(dir, f.getString("name"))
+                return fin.exists() && !File(dir, fin.name + ".part").exists() && fin.length() == f.getLong("size")
+            }
+            if (files.any { !have(it) && it.getString("name") != "meta.json" }) File(dir, "meta.json").delete()
             var host: String? = null
             val nm = getSystemService(NotificationManager::class.java)
             var lastPct = -1
@@ -140,15 +145,22 @@ class WifiReceiveService : Service() {
                 val name = f.getString("name")
                 if (name.contains("..") || name.contains("/")) continue
                 val part = File(dir, "$name.part")
+                if (have(f)) { doneBytes += f.getLong("size"); continue }
                 val candidates = host?.let { listOf(it) } ?: ips
                 var ok = false
                 for (ip in candidates) {
                     val c = net.openConnection(URL("http://$ip:$port/$token/$name")) as HttpURLConnection
                     try {
                         c.connectTimeout = 5000; c.readTimeout = 30000
-                        if (c.responseCode != 200) continue
+                        // reprise : on demande la suite de ce qu'on a déjà
+                        val from = if (part.exists()) part.length() else 0L
+                        if (from > 0) c.setRequestProperty("Range", "bytes=$from-")
+                        val code = c.responseCode
+                        if (code != 200 && code != 206) continue
+                        val append = code == 206
+                        if (append) doneBytes += from
                         c.inputStream.use { ins ->
-                            part.outputStream().use { out ->
+                            java.io.FileOutputStream(part, append).use { out ->
                                 val buf = ByteArray(128 * 1024)
                                 while (true) {
                                     val n = ins.read(buf); if (n < 0) break
@@ -162,7 +174,7 @@ class WifiReceiveService : Service() {
                         host = ip; ok = true
                         break
                     } catch (e: Exception) {
-                        part.delete()
+                        // on garde le morceau reçu : la suite viendra (Wi-Fi ou Bluetooth)
                         if (host != null) throw IllegalStateException("transfert Wi-Fi coupé")
                     } finally { c.disconnect() }
                 }

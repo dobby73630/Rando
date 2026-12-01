@@ -140,19 +140,32 @@ class MbTiles(file: File) {
 
 const val PATH_PREFIX = "/rando/"
 const val PATH_ACK = "/rando-ack/"
+const val PATH_RESET = "/rando-reset/"
+const val PATH_HAVE = "/rando-have/"
+const val PATH_HAS = "/rando-has/"
 
 /** Reçoit les fichiers envoyés par le téléphone, même quand l'appli est fermée. */
 class ReceiverService : WearableListenerService() {
 
-    private fun target(channel: ChannelClient.Channel): Pair<File, String>? {
+    /** Chemin « /rando/<id>/<fichier>?off=N&size=S » → dossier, fichier, décalage, taille. */
+    private data class Target(val dir: File, val name: String, val off: Long, val size: Long)
+
+    private fun target(channel: ChannelClient.Channel): Target? {
         val p = channel.path
         if (!p.startsWith(PATH_PREFIX)) return null
-        val parts = p.removePrefix(PATH_PREFIX).split("/")
+        val parts = p.removePrefix(PATH_PREFIX).substringBefore("?").split("/")
         if (parts.size != 2) return null
         val (id, name) = parts
-        if (id.contains("..") || name.contains("..")) return null
-        return File(PackStore.root(this), id).apply { mkdirs() } to name
+        if (id.contains("..") || name.contains("..") || id.isEmpty() || name.isEmpty()) return null
+        val q = p.substringAfter("?", "").split("&").associate { it.substringBefore("=") to it.substringAfter("=", "") }
+        return Target(
+            File(PackStore.root(this), id).apply { mkdirs() }, name,
+            q["off"]?.toLongOrNull() ?: 0L, q["size"]?.toLongOrNull() ?: -1L,
+        )
     }
+
+    private fun safeDir(id: String): File? =
+        if (id.isEmpty() || id.contains("/") || id.contains("..")) null else File(PackStore.root(this), id)
 
     override fun onMessageReceived(ev: com.google.android.gms.wearable.MessageEvent) {
         when {
@@ -164,32 +177,59 @@ class ReceiverService : WearableListenerService() {
                 }
             }
             ev.path.startsWith(PATH_HIKE_ACK) -> HikeStore.markSent(this, ev.path.removePrefix(PATH_HIKE_ACK))
+            // nouvel envoi d'un paquet : on repart de zéro
+            ev.path.startsWith(PATH_RESET) -> safeDir(ev.path.removePrefix(PATH_RESET))?.let {
+                it.deleteRecursively(); PackStore.version.value++
+            }
+            // le téléphone demande où on en est, pour reprendre l'envoi
+            ev.path.startsWith(PATH_HAVE) -> {
+                val id = ev.path.removePrefix(PATH_HAVE)
+                val dir = safeDir(id) ?: return
+                val names = runCatching { org.json.JSONArray(String(ev.data)) }.getOrNull() ?: return
+                val o = JSONObject()
+                for (i in 0 until names.length()) {
+                    val n = names.getString(i)
+                    val fin = File(dir, n); val part = File(dir, "$n.part")
+                    o.put(n, when { fin.exists() && !part.exists() -> fin.length(); part.exists() -> part.length(); else -> 0L })
+                }
+                o.put("complete", if (PackStore.isComplete(dir)) 1L else 0L)
+                Wearable.getMessageClient(this).sendMessage(ev.sourceNodeId, PATH_HAS + id, o.toString().toByteArray())
+            }
         }
     }
 
     override fun onChannelOpened(channel: ChannelClient.Channel) {
-        val (dir, name) = target(channel) ?: return
-        val part = File(dir, "$name.part")
-        part.delete()
+        val t = target(channel) ?: return
+        val part = File(t.dir, "${t.name}.part")
         // nouvelle version du paquet en cours de réception : il redevient incomplet
-        if (name != "meta.json") File(dir, "meta.json").delete()
-        Wearable.getChannelClient(this).receiveFile(channel, Uri.fromFile(part), false)
+        if (t.name != "meta.json") File(t.dir, "meta.json").delete()
+        val client = Wearable.getChannelClient(this)
+        if (t.off == 0L) {
+            part.delete()
+            client.receiveFile(channel, Uri.fromFile(part), false)
+        } else if (part.exists() && part.length() == t.off) {
+            // reprise : on complète le fichier là où il s'était arrêté
+            client.receiveFile(channel, Uri.fromFile(part), true)
+        } else {
+            // décalage incohérent : le téléphone redemandera où on en est
+            client.close(channel, 1)
+        }
     }
 
     override fun onInputClosed(channel: ChannelClient.Channel, closeReason: Int, appSpecificErrorCode: Int) {
-        val (dir, name) = target(channel) ?: return
-        val part = File(dir, "$name.part")
-        if (closeReason == ChannelClient.ChannelCallback.CLOSE_REASON_NORMAL && part.exists()) {
-            val dest = File(dir, name)
+        val t = target(channel) ?: return
+        val part = File(t.dir, "${t.name}.part")
+        // fichier complet → on le valide ; sinon on GARDE le morceau reçu pour reprendre plus tard
+        val complete = part.exists() && if (t.size >= 0) part.length() >= t.size
+            else closeReason == ChannelClient.ChannelCallback.CLOSE_REASON_NORMAL
+        if (complete) {
+            val dest = File(t.dir, t.name)
             dest.delete()
             part.renameTo(dest)
-        } else {
-            part.delete()
         }
-        if (PackStore.isComplete(dir)) {
+        if (PackStore.isComplete(t.dir)) {
             PackStore.version.value++
-            Wearable.getMessageClient(this).sendMessage(channel.nodeId, PATH_ACK + dir.name, ByteArray(0))
+            Wearable.getMessageClient(this).sendMessage(channel.nodeId, PATH_ACK + t.dir.name, ByteArray(0))
         }
     }
 }
-

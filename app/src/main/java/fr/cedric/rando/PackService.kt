@@ -29,11 +29,14 @@ data class JobState(
     val progress: Float?,     // null = indéterminé
     val finished: Boolean = false,
     val ok: Boolean = false,
+    val resumable: Boolean = false,
 )
 
 object PackJob {
     val state = MutableStateFlow<JobState?>(null)
     internal var pending: PackRequest? = null
+    /** Dernier envoi, pour pouvoir le reprendre là où il s'est arrêté. */
+    internal var last: PackRequest? = null
     val running get() = state.value?.finished == false
 
     fun start(ctx: Context, req: PackRequest) {
@@ -41,6 +44,11 @@ object PackJob {
         pending = req
         state.value = JobState(req.name, "Préparation…", null)
         ContextCompat.startForegroundService(ctx, Intent(ctx, PackService::class.java))
+    }
+
+    fun resume(ctx: Context) {
+        val r = last ?: return
+        start(ctx, r.copy(resume = true))
     }
 
     fun cancel(ctx: Context) {
@@ -71,12 +79,17 @@ class PackService : Service() {
             job?.cancel()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_RESUME && job?.isActive != true) {
+            nm.cancel(NOTIF_DONE)
+            PackJob.last?.let { PackJob.pending = it.copy(resume = true); PackJob.state.value = JobState(it.name, "Reprise…", null) }
+        }
         val req = PackJob.pending
         if (req == null || job?.isActive == true) {
             if (job?.isActive != true) stopSelf()
             return START_NOT_STICKY
         }
         PackJob.pending = null
+        PackJob.last = req
 
         ServiceCompat.startForeground(
             this, NOTIF_ID, notif(req.name, "Préparation…", null),
@@ -93,11 +106,12 @@ class PackService : Service() {
             }
             var final: JobState
             try {
+                if (req.resume) update("Reprise…", null)
                 val dir = PackBuilder.build(this@PackService, req) { p ->
                     if (p is PackProgress.Download) update("Téléchargement ${p.layer.label} : ${p.done}/${p.total}", p.done.toFloat() / p.total)
                 }
                 update("Envoi à la montre…", 0f)
-                val ok = PackBuilder.send(this@PackService, req.id, dir, req.wifi) { p ->
+                val ok = PackBuilder.send(this@PackService, req.id, dir, req.wifi, req.resume) { p ->
                     when (p) {
                         is PackProgress.Status -> update(p.text, p.pct)
                         is PackProgress.Send -> update("Envoi Bluetooth : ${p.file}", p.pct / 100f)
@@ -111,9 +125,9 @@ class PackService : Service() {
                     1f, finished = true, ok = ok,
                 )
             } catch (e: CancellationException) {
-                final = JobState(req.name, "Annulé", null, finished = true)
+                final = JobState(req.name, "Arrêté. Tu peux reprendre là où ça s'est arrêté.", null, finished = true, resumable = true)
             } catch (e: Exception) {
-                final = JobState(req.name, "Erreur : ${e.message}", null, finished = true)
+                final = JobState(req.name, "Interrompu : ${e.message}", null, finished = true, resumable = true)
             }
             PackJob.state.value = final
             finish(final)
@@ -134,6 +148,12 @@ class PackService : Service() {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(s.status))
                 .setContentIntent(openApp())
                 .setAutoCancel(true)
+                .apply {
+                    if (s.resumable) addAction(0, "Reprendre", PendingIntent.getService(
+                        this@PackService, 2, Intent(this@PackService, PackService::class.java).setAction(ACTION_RESUME),
+                        PendingIntent.FLAG_IMMUTABLE,
+                    ))
+                }
                 .build()
         )
         stopSelf()
@@ -172,5 +192,6 @@ class PackService : Service() {
         const val NOTIF_ID = 7
         const val NOTIF_DONE = 8
         const val ACTION_CANCEL = "cancel"
+        const val ACTION_RESUME = "resume"
     }
 }
