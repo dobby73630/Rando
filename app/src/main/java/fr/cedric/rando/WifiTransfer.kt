@@ -167,7 +167,10 @@ object WifiTransfer {
                         path.startsWith(PATH_ACK) -> return Result.Done
                         path.startsWith(PATH_WIFI_FAIL) -> return Result.Failed(String(data))
                         path.startsWith(PATH_WIFI_OPEN) -> {
-                            onStatus("Ouvre Carte Rando sur la montre pour lancer le transfert Wi-Fi", null)
+                            onStatus(
+                                if (hotspot != null) "Sur la montre : touche « Carte prête », puis accepte la connexion si elle la demande"
+                                else "Ouvre Carte Rando sur la montre pour lancer le transfert Wi-Fi", null,
+                            )
                             waitLimit = System.currentTimeMillis() + 180_000
                         }
                     }

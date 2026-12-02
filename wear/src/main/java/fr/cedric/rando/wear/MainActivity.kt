@@ -86,7 +86,7 @@ fun WearApp() {
             if (e == Lifecycle.Event.ON_RESUME) {
                 packs = PackStore.all(ctx)
                 // transfert Wi-Fi en attente (Android n'a pas laissé démarrer en arrière-plan)
-                if (WifiOffer.pending(ctx)) WifiOffer.tryStart(ctx)
+                if (WifiOffer.pending(ctx)) ctx.startActivity(Intent(ctx, TransferActivity::class.java))
                 HikeStore.push(ctx)
             }
         }

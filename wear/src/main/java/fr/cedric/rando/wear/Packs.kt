@@ -192,7 +192,12 @@ class ReceiverService : WearableListenerService() {
         when {
             ev.path.startsWith(PATH_WIFI) -> {
                 WifiOffer.save(this, ev.sourceNodeId, String(ev.data))
-                if (!WifiOffer.tryStart(this)) {
+                val direct = runCatching { JSONObject(String(ev.data)).optString("ssid").isNotEmpty() }.getOrDefault(false)
+                if (direct) {
+                    // il faut l'appli à l'écran pour que la montre accepte de rejoindre le point d'accès
+                    WifiOffer.prompt(this)
+                    Wearable.getMessageClient(this).sendMessage(ev.sourceNodeId, PATH_WIFI_OPEN + ev.path.removePrefix(PATH_WIFI), ByteArray(0))
+                } else if (!WifiOffer.tryStart(this)) {
                     // Android refuse de démarrer en arrière-plan : on demande d'ouvrir l'appli
                     Wearable.getMessageClient(this).sendMessage(ev.sourceNodeId, PATH_WIFI_OPEN + ev.path.removePrefix(PATH_WIFI), ByteArray(0))
                 }
