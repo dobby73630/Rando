@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import android.app.RemoteInput
-import androidx.wear.input.RemoteInputIntentHelper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,19 +60,7 @@ fun WearApp() {
     var renameMode by remember { mutableStateOf(false) }
     var chooseFree by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Pack?>(null) }
-    val keyboard = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        val txt = res.data?.let { RemoteInput.getResultsFromIntent(it)?.getCharSequence("name") }?.toString()?.trim()
-        val p = renaming
-        if (p != null && !txt.isNullOrEmpty()) PackStore.rename(ctx, p.id, txt)
-        renaming = null; renameMode = false
-    }
-    fun askName(p: Pack) {
-        renaming = p
-        val i = RemoteInputIntentHelper.createActionRemoteInputIntent()
-        RemoteInputIntentHelper.putRemoteInputsExtra(i, listOf(RemoteInput.Builder("name").setLabel(p.name).build()))
-        RemoteInputIntentHelper.putTitleExtra(i, "Nouveau nom")
-        keyboard.launch(i)
-    }
+    fun askName(p: Pack) { renaming = p }
     var confirm by remember { mutableStateOf<Pack?>(null) }
 
     LaunchedEffect(version) { packs = PackStore.all(ctx) }
@@ -99,6 +85,15 @@ fun WearApp() {
         val list = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.BODY_SENSORS)
         if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS)
         perms.launch(list.toTypedArray())
+    }
+
+    val rn = renaming
+    if (rn != null) {
+        BackHandler { renaming = null }
+        TextEntry("Renommer", rn.name, "Nouveau nom", onDone = { t ->
+            PackStore.rename(ctx, rn.id, t); renaming = null; renameMode = false
+        }, onCancel = { renaming = null })
+        return
     }
 
     val c = confirm

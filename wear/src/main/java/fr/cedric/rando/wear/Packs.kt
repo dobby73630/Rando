@@ -202,6 +202,7 @@ class ReceiverService : WearableListenerService() {
                     Wearable.getMessageClient(this).sendMessage(ev.sourceNodeId, PATH_WIFI_OPEN + ev.path.removePrefix(PATH_WIFI), ByteArray(0))
                 }
             }
+            ev.path == "/rando-profile" -> { Profile.save(this, String(ev.data)); Nav.profile = Profile.load(this) }
             ev.path.startsWith(PATH_HIKE_ACK) -> HikeStore.markSent(this, ev.path.removePrefix(PATH_HIKE_ACK))
             // nouvel envoi d'un paquet : on repart de zéro
             ev.path.startsWith(PATH_RESET) -> safeDir(ev.path.removePrefix(PATH_RESET))?.let {

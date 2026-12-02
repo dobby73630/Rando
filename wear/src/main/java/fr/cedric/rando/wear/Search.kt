@@ -1,7 +1,6 @@
 package fr.cedric.rando.wear
 
 import android.app.Activity
-import android.app.RemoteInput
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,9 +17,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.material.Chip
@@ -29,7 +31,6 @@ import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Scaffold
 import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
-import androidx.wear.input.RemoteInputIntentHelper
 import org.json.JSONArray
 import java.io.File
 import java.text.Normalizer
@@ -92,26 +93,85 @@ class SearchActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Champ de saisie dans l'appli (clavier Samsung) + dictée.
+ * Remplace l'écran de saisie générique de Wear OS qui restait noir sur la Galaxy Watch.
+ */
+@Composable
+fun TextEntry(
+    title: String, initial: String, placeholder: String,
+    onDone: (String) -> Unit, onCancel: (() -> Unit)? = null,
+) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var text by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(initial)) }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val said = res.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!said.isNullOrBlank()) { text = androidx.compose.ui.text.input.TextFieldValue(said); onDone(said) }
+    }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    androidx.compose.foundation.layout.Column(
+        Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 30.dp),
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+    ) {
+        Text(title, style = MaterialTheme.typography.title3, color = Color(0xFF8BD17C))
+        androidx.compose.foundation.layout.Spacer(Modifier.padding(4.dp))
+        androidx.compose.foundation.text.BasicTextField(
+            value = text, onValueChange = { text = it }, singleLine = true,
+            textStyle = androidx.compose.ui.text.TextStyle(color = Color.White, fontSize = 16.sp),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF8BD17C)),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (text.text.isNotBlank()) onDone(text.text.trim()) }),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            decorationBox = { inner ->
+                androidx.compose.foundation.layout.Box(
+                    Modifier.fillMaxWidth()
+                        .background(Color(0xFF2B2F2B), androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    if (text.text.isEmpty()) Text(placeholder, color = Color.Gray)
+                    inner()
+                }
+            },
+        )
+        androidx.compose.foundation.layout.Row(
+            Modifier.padding(top = 10.dp),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.wear.compose.material.Button(
+                onClick = {
+                    val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "fr-FR")
+                    try { voice.launch(i) } catch (e: Exception) {
+                        android.widget.Toast.makeText(ctx, "Dictée indisponible", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                colors = androidx.wear.compose.material.ButtonDefaults.secondaryButtonColors(),
+            ) { Text("🎤") }
+            androidx.wear.compose.material.Button(onClick = { if (text.text.isNotBlank()) onDone(text.text.trim()) }) { Text("OK") }
+            if (onCancel != null) androidx.wear.compose.material.Button(
+                onClick = onCancel, colors = androidx.wear.compose.material.ButtonDefaults.secondaryButtonColors(),
+            ) { Text("✕") }
+        }
+    }
+}
+
 @Composable
 fun SearchScreen(file: File?, onPick: (Place) -> Unit) {
     var query by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf(file != null) }
     var results by remember { mutableStateOf<List<Place>>(emptyList()) }
-    val keyboard = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        val txt = res.data?.let { RemoteInput.getResultsFromIntent(it)?.getCharSequence("q") }?.toString()?.trim()
-        if (!txt.isNullOrEmpty()) query = txt
-    }
-    fun ask() {
-        val i = RemoteInputIntentHelper.createActionRemoteInputIntent()
-        RemoteInputIntentHelper.putRemoteInputsExtra(i, listOf(RemoteInput.Builder("q").setLabel("Rue, lieu, commerce…").build()))
-        RemoteInputIntentHelper.putTitleExtra(i, "Rechercher")
-        keyboard.launch(i)
-    }
-    LaunchedEffect(Unit) { if (file != null) ask() }
     LaunchedEffect(query) {
         val q = query ?: return@LaunchedEffect
         if (file == null) return@LaunchedEffect
         val f = Nav.fix.value
         results = runCatching { PlaceSearch.search(file, q, f?.lat, f?.lon) }.getOrDefault(emptyList())
+    }
+    if (editing) {
+        TextEntry("🔍 Rechercher", query ?: "", "Rue, lieu, commerce…", onDone = { query = it; editing = false })
+        return
     }
     Scaffold(timeText = { TimeText() }) {
         ScalingLazyColumn(Modifier.fillMaxSize()) {
@@ -124,7 +184,7 @@ fun SearchScreen(file: File?, onPick: (Place) -> Unit) {
             } else {
                 item {
                     Chip(
-                        modifier = Modifier.fillMaxWidth(), onClick = { ask() },
+                        modifier = Modifier.fillMaxWidth(), onClick = { editing = true },
                         label = { Text(query ?: "Saisir…") }, icon = { Text("⌨️") },
                         colors = ChipDefaults.secondaryChipColors(),
                     )

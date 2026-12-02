@@ -44,6 +44,7 @@ class Hike(val file: File, o: JSONObject) {
     val avgBpm: Int = o.optInt("avgBpm")
     val maxBpm: Int = o.optInt("maxBpm")
     val exported: Boolean = o.optBoolean("exported", false)
+    val kcal: Int = o.optInt("kcal", 0)
     val samples: List<HikeSample> by lazy {
         val a = o.optJSONArray("samples") ?: JSONArray()
         (0 until a.length()).map {
@@ -96,13 +97,14 @@ object HikeStore {
 object HealthExport {
     const val ROUTE_PERMISSION = "android.permission.health.WRITE_EXERCISE_ROUTE"
 
-    val PERMISSIONS: Set<String> = setOf(
+    private val REQUIRED: Set<String> = setOf(
         HealthPermission.getWritePermission(ExerciseSessionRecord::class),
         HealthPermission.getWritePermission(DistanceRecord::class),
         HealthPermission.getWritePermission(ElevationGainedRecord::class),
         HealthPermission.getWritePermission(HeartRateRecord::class),
-        ROUTE_PERMISSION,
     )
+    private val CALORIES = HealthPermission.getWritePermission(androidx.health.connect.client.records.ActiveCaloriesBurnedRecord::class)
+    val PERMISSIONS: Set<String> = REQUIRED + ROUTE_PERMISSION + CALORIES
 
     fun available(ctx: Context) = HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE
 
@@ -110,12 +112,13 @@ object HealthExport {
         HealthConnectClient.getOrCreate(ctx).permissionController.getGrantedPermissions()
     }.getOrDefault(emptySet())
 
-    suspend fun hasPermissions(ctx: Context) = granted(ctx).containsAll(PERMISSIONS - ROUTE_PERMISSION)
+    suspend fun hasPermissions(ctx: Context) = granted(ctx).containsAll(REQUIRED)
+    suspend fun hasAll(ctx: Context) = granted(ctx).containsAll(PERMISSIONS)
 
     suspend fun export(ctx: Context, h: Hike) {
         if (!available(ctx)) error("Health Connect n'est pas disponible sur ce téléphone")
         val perms = granted(ctx)
-        if (!perms.containsAll(PERMISSIONS - ROUTE_PERMISSION)) error("autorise d'abord Carte Rando (bouton « Autoriser Samsung Health »)")
+        if (!perms.containsAll(REQUIRED)) error("autorise d'abord Carte Rando (bouton « Autoriser Samsung Health »)")
         val client = HealthConnectClient.getOrCreate(ctx)
         val zone = ZoneId.systemDefault()
         val start = Instant.ofEpochMilli(h.start)
@@ -137,7 +140,7 @@ object HealthExport {
             metadata = Metadata.manualEntry(clientRecordId = "rando-session-${h.id}"),
             exerciseType = ExerciseSessionRecord.EXERCISE_TYPE_HIKING,
             title = h.name,
-            notes = "Carte Rando · ${Geo.fmtKm(h.walked)} · D+ ${h.ascent.toInt()} m",
+            notes = "Carte Rando · ${Geo.fmtKm(h.walked)} · D+ ${h.ascent.toInt()} m" + if (h.kcal > 0) " · ${h.kcal} kcal" else "",
             exerciseRoute = r,
         )
 
@@ -151,6 +154,11 @@ object HealthExport {
             startTime = start, startZoneOffset = o1, endTime = end, endZoneOffset = o2,
             elevation = Length.meters(h.ascent),
             metadata = Metadata.manualEntry(clientRecordId = "rando-elev-${h.id}"),
+        )
+        if (h.kcal > 0 && CALORIES in perms) records += androidx.health.connect.client.records.ActiveCaloriesBurnedRecord(
+            startTime = start, startZoneOffset = o1, endTime = end, endZoneOffset = o2,
+            energy = androidx.health.connect.client.units.Energy.kilocalories(h.kcal.toDouble()),
+            metadata = Metadata.manualEntry(clientRecordId = "rando-kcal-${h.id}"),
         )
         val hr = pts.filter { it.hr in 30..230 }.map { HeartRateRecord.Sample(Instant.ofEpochMilli(it.t), it.hr.toLong()) }
         if (hr.isNotEmpty()) records += HeartRateRecord(

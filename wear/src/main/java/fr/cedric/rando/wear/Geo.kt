@@ -29,6 +29,14 @@ object Geo {
         return 2 * R * asin(sqrt(h.coerceIn(0.0, 1.0)))
     }
 
+    /** Cap de a vers b, en degrés (0 = nord, 90 = est). */
+    fun bearing(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val p1 = Math.toRadians(lat1); val p2 = Math.toRadians(lat2); val dl = Math.toRadians(lon2 - lon1)
+        val y = sin(dl) * cos(p2)
+        val x = cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl)
+        return (Math.toDegrees(kotlin.math.atan2(y, x)) + 360) % 360
+    }
+
     fun length(pts: List<TP>): Double {
         var d = 0.0
         for (i in 1 until pts.size) d += dist(pts[i - 1], pts[i])
@@ -164,4 +172,33 @@ object Geo {
 
     fun fmtKm(m: Double): String =
         if (m < 1000) "${m.toInt()} m" else String.format(java.util.Locale.FRANCE, "%.1f km", m / 1000)
+}
+
+/** Effort : durée de marche (méthode DIN 33466, celle des panneaux) et niveau de difficulté. */
+object Effort {
+    /** 4 km/h à plat, 300 m/h en montée, 500 m/h en descente. */
+    fun hours(dist: Double, up: Double, down: Double): Double {
+        val h = dist / 4000.0
+        val v = up / 300.0 + down / 500.0
+        return maxOf(h, v) + minOf(h, v) / 2
+    }
+
+    fun fmt(h: Double): String {
+        val m = (h * 60).toInt()
+        return if (m < 60) "$m min" else "${m / 60} h ${String.format(java.util.Locale.FRANCE, "%02d", m % 60)}"
+    }
+
+    enum class Level(val label: String, val color: Long) {
+        EASY("Facile", 0xFF2F9E44), MEDIUM("Moyenne", 0xFF1C7ED6), HARD("Difficile", 0xFFE8590C), EXPERT("Très difficile", 0xFFC92A2A)
+    }
+
+    /** Effort en « km-effort » (km + D+/100) combiné à la cotation SAC des sentiers. */
+    fun level(dist: Double, up: Double, sac: Int): Level {
+        val ke = dist / 1000 + up / 100
+        val byEffort = when { ke < 12 -> 0; ke < 22 -> 1; ke < 32 -> 2; else -> 3 }
+        val bySac = when { sac <= 1 -> 0; sac == 2 -> 1; sac == 3 -> 2; else -> 3 }
+        return Level.entries[maxOf(byEffort, bySac)]
+    }
+
+    fun sacLabel(sac: Int) = if (sac <= 0) "" else "T$sac"
 }

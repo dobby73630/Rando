@@ -57,7 +57,56 @@ data class Progress(
     val t: Double,            // position dans ce tronçon (0..1)
     val isOff: Boolean,
     val arrived: Boolean,
+    val nextTurn: Turn? = null,
+    val nextTurnDist: Double = 0.0,
 )
+
+/** Changement de direction sur le tracé (angle > 0 : à droite). Lacets regroupés. */
+class Turn(val idx: Int, val angle: Double, val zigzag: Boolean = false, val span: Double = 0.0) {
+    val arrow: String get() = when {
+        zigzag -> "〰"
+        angle > 150 -> "↷"; angle < -150 -> "↶"
+        angle > 0 -> "↱"; else -> "↰"
+    }
+
+    fun words(): String {
+        val side = if (angle > 0) "à droite" else "à gauche"
+        return when {
+            zigzag -> "lacets sur ${((span + 5) / 10).toInt() * 10} mètres"
+            kotlin.math.abs(angle) > 150 -> "faites demi-tour $side"
+            kotlin.math.abs(angle) > 100 -> "virage serré $side"
+            kotlin.math.abs(angle) < 65 -> "légèrement $side"
+            else -> "tournez $side"
+        }
+    }
+}
+
+/** Profil pour l'estimation des calories (réglé dans l'appli téléphone). */
+data class Profile(val weight: Double = 75.0, val height: Double = 175.0, val age: Int = 40, val male: Boolean = true, val pack: Double = 5.0) {
+    /** Métabolisme de base (Mifflin-St Jeor), kcal/jour. */
+    fun bmr() = 10 * weight + 6.25 * height - 5 * age + if (male) 5 else -161
+    /** Dépense brute d'après le pouls (Keytel 2005), kcal/min. */
+    fun keytel(hr: Int) = if (male) (-55.0969 + 0.6309 * hr + 0.1988 * weight + 0.2017 * age) / 4.184
+        else (-20.4022 + 0.4472 * hr - 0.1263 * weight + 0.074 * age) / 4.184
+
+    companion object {
+        fun load(ctx: android.content.Context): Profile {
+            val p = ctx.getSharedPreferences("profile", android.content.Context.MODE_PRIVATE)
+            return Profile(
+                p.getFloat("w", 75f).toDouble(), p.getFloat("h", 175f).toDouble(), p.getInt("a", 40),
+                p.getBoolean("m", true), p.getFloat("pack", 5f).toDouble(),
+            )
+        }
+
+        fun save(ctx: android.content.Context, json: String) {
+            val o = org.json.JSONObject(json)
+            ctx.getSharedPreferences("profile", android.content.Context.MODE_PRIVATE).edit()
+                .putFloat("w", o.optDouble("w", 75.0).toFloat()).putFloat("h", o.optDouble("h", 175.0).toFloat())
+                .putInt("a", o.optInt("a", 40)).putBoolean("m", o.optBoolean("m", true))
+                .putFloat("pack", o.optDouble("pack", 5.0).toFloat()).apply()
+        }
+    }
+}
 
 data class Stats(
     val start: Long = System.currentTimeMillis(),
@@ -71,6 +120,7 @@ data class Stats(
     val avgBpm: Int = 0,
     val maxBpm: Int = 0,
     val bpmTime: Long = 0,
+    val kcal: Double = 0.0,        // calories actives
 ) {
     val elapsedMs get() = System.currentTimeMillis() - start
     /** Vitesse moyenne en mouvement (m/s). */
@@ -103,6 +153,44 @@ class ActiveRoute(val pts: List<TP>, val isReturn: Boolean = false) {
             }
         }
         legEnds = detectOutAndBack()?.let { intArrayOf(it, n - 1) } ?: intArrayOf(maxOf(n - 1, 0))
+    }
+
+    /** Changements de direction : cap 20 m avant / 20 m après, > 50° ; les lacets sont regroupés. */
+    val turns: List<Turn> by lazy {
+        if (n < 3) return@lazy emptyList()
+        val cand = ArrayList<Pair<Int, Double>>()
+        var a = 0; var b = 1
+        for (i in 1 until n - 1) {
+            while (a + 1 < i && cum[i] - cum[a + 1] >= 20) a++
+            if (b <= i) b = i + 1
+            while (b < n - 1 && cum[b] - cum[i] < 20) b++
+            if (cum[i] - cum[a] < 15 || cum[b] - cum[i] < 15) continue
+            val b1 = Geo.bearing(lat[a], lon[a], lat[i], lon[i])
+            val b2 = Geo.bearing(lat[i], lon[i], lat[b], lon[b])
+            var d = b2 - b1
+            while (d > 180) d -= 360
+            while (d < -180) d += 360
+            if (kotlin.math.abs(d) >= 50) cand.add(i to d)
+        }
+        // un seul virage par zone de 25 m (le plus marqué)
+        val single = ArrayList<Pair<Int, Double>>()
+        for (c in cand) {
+            val last = single.lastOrNull()
+            if (last != null && cum[c.first] - cum[last.first] < 25) {
+                if (kotlin.math.abs(c.second) > kotlin.math.abs(last.second)) single[single.lastIndex] = c
+            } else single.add(c)
+        }
+        // lacets : 3 virages ou plus espacés de moins de 70 m
+        val out = ArrayList<Turn>()
+        var k = 0
+        while (k < single.size) {
+            var e = k
+            while (e + 1 < single.size && cum[single[e + 1].first] - cum[single[e].first] < 70) e++
+            if (e - k >= 2) out.add(Turn(single[k].first, 0.0, zigzag = true, span = cum[single[e].first] - cum[single[k].first]))
+            else for (j in k..e) out.add(Turn(single[j].first, single[j].second))
+            k = e + 1
+        }
+        out
     }
 
     val isOutAndBack get() = legEnds.size == 2
@@ -175,7 +263,10 @@ object Nav {
     /** Message court à afficher sur la carte (texte, heure). */
     val message = MutableStateFlow<Pair<String, Long>?>(null)
 
-    fun say(text: String) { message.value = text to System.currentTimeMillis() }
+    fun say(text: String) {
+        message.value = text to System.currentTimeMillis()
+        speech.add(text.trimEnd('…', '.'))
+    }
 
     /** Hors tracé depuis 20 s ? Retourne (position, index cible ~300 m plus loin sur le tracé). */
     fun rerouteTarget(): Pair<TP, Int>? {
@@ -259,7 +350,58 @@ object Nav {
         }
     }
 
+    // ---------- guidage vocal ----------
+    var voiceOn = true
+    val speech = ArrayList<String>()
+    private var announcedFar = -1
+    private var announcedNear = -1
+    var turnAlert: Int = 0  // 1 = à droite, -1 = à gauche, 2 = annonce lointaine (vibration)
+        private set
+
+    private fun announceTurns(p: Progress) {
+        turnAlert = 0
+        val t = p.nextTurn ?: return
+        if (p.isOff) return
+        val d = p.nextTurnDist
+        if (d in 30.0..110.0 && announcedFar != t.idx) {
+            announcedFar = t.idx
+            speech.add("Dans ${((d + 5) / 10).toInt() * 10} mètres, ${t.words()}")
+            turnAlert = 2
+        } else if (d < 22 && announcedNear != t.idx) {
+            announcedNear = t.idx
+            speech.add(t.words().replaceFirstChar { it.uppercase() })
+            turnAlert = if (t.angle >= 0) 1 else -1
+        }
+    }
+
+    // ---------- calories ----------
+    var profile = Profile()
+    private var lastCalT = 0L
+    private var lastGrade = 0.0
+    private var gradeAlt = Double.NaN
+
+    /** Calories actives : d'après le pouls (Keytel) si dispo, sinon vitesse + pente (ACSM). */
+    private fun burn(now: Long) {
+        if (lastCalT == 0L) { lastCalT = now; return }
+        val dtMin = (now - lastCalT).coerceIn(0, 60_000) / 60_000.0
+        lastCalT = now
+        val st = stats.value
+        val pr = profile
+        val rest = pr.bmr() / 1440.0
+        val gross = if (st.bpmFresh && st.bpm >= 70) pr.keytel(st.bpm)
+        else if (st.speed < 0.3) rest
+        else {
+            val sp = st.speed * 60 // m/min
+            val g = lastGrade.coerceIn(-0.25, 0.45)
+            val vo2 = (3.5 + 0.1 * sp + 1.8 * sp * maxOf(g, 0.0) - 0.4 * sp * maxOf(-g, 0.0)).coerceAtLeast(3.5)
+            vo2 * (pr.weight + pr.pack) / 1000 * 5
+        }
+        stats.value = st.copy(kcal = st.kcal + (gross - rest).coerceAtLeast(0.0) * dtMin)
+    }
+
     fun resetStats() {
+        lastCalT = 0L; gradeAlt = Double.NaN; lastGrade = 0.0
+        announcedFar = -1; announcedNear = -1
         synchronized(samples) { samples.clear() }
         stats.value = Stats(start = System.currentTimeMillis())
         lastStatFix = null; altRef = Double.NaN; baroOffset = Double.NaN; hrSum = 0; hrCount = 0
@@ -315,6 +457,11 @@ object Nav {
         val v = if (dt > 0) d / (dt / 1000.0) else 0.0
         val moving = v > 0.4 && v < 15
         if (d < 3 && !moving) { lastStatFix = last; return } // immobile : on garde le point de référence
+        val altNow = s.altitude
+        if (moving && altNow != null) {
+            if (!gradeAlt.isNaN()) lastGrade = lastGrade * 0.7 + ((altNow - gradeAlt) / d.coerceAtLeast(1.0)) * 0.3
+            gradeAlt = altNow
+        }
         stats.value = s.copy(
             walked = s.walked + if (moving) d else 0.0,
             movingMs = s.movingMs + if (moving) dt else 0L,
@@ -352,8 +499,17 @@ object Nav {
             else if (p.leg != lastLeg) alert = Alert.LEG
             lastLeg = p.leg
             off = p.isOff
+            announceTurns(p)
+            when (alert) {
+                Alert.OFF_ROUTE -> speech.add("Attention, vous quittez le tracé")
+                Alert.BACK_ON -> speech.add("De retour sur le tracé")
+                Alert.ARRIVED -> speech.add(if (returning) "Vous êtes revenu au départ" else "Vous êtes arrivé")
+                Alert.LEG -> speech.add("Début du retour")
+                null -> {}
+            }
         }
         updateStats(f, progress.value)
+        burn(System.currentTimeMillis())
         tick.value = tick.value + 1
         return alert
     }
@@ -404,6 +560,8 @@ object Nav {
             totalRemaining = total,
             leg = leg, offRoute = d, index = i, t = t, isOff = isOff,
             arrived = total < 40 && !isOff && cum[n - 1] > 200,
+            nextTurn = r.turns.firstOrNull { cum[it.idx] > done + 3 && it.idx <= end },
+            nextTurnDist = r.turns.firstOrNull { cum[it.idx] > done + 3 && it.idx <= end }?.let { cum[it.idx] - done } ?: 0.0,
         )
     }
 
@@ -416,7 +574,15 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
 
     override fun onCreate() {
         super.onCreate()
+        Nav.profile = Profile.load(this)
+        Nav.voiceOn = getSharedPreferences("nav", MODE_PRIVATE).getBoolean("voice", true)
         Nav.resetStats()
+        tts = android.speech.tts.TextToSpeech(this) { st ->
+            if (st == android.speech.tts.TextToSpeech.SUCCESS) {
+                tts?.language = java.util.Locale.FRANCE
+                ttsReady = true
+            }
+        }
     }
 
     private fun startSensors() {
@@ -540,6 +706,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
                         Nav.rerouting = false
                         if (path != null) { Nav.applyReroute(path, j); vibrate(longArrayOf(0, 150, 100, 150)) }
                         else Nav.say("Pas de réseau : rejoins le tracé")
+                        flushSpeech()
                     }
                 }
             }
@@ -549,8 +716,26 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
             Nav.Alert.BACK_ON -> vibrate(longArrayOf(0, 120, 100, 120))
             Nav.Alert.ARRIVED -> vibrate(longArrayOf(0, 600, 200, 600))
             Nav.Alert.LEG -> vibrate(longArrayOf(0, 250, 120, 250, 120, 250))
-            null -> {}
+            null -> when (Nav.turnAlert) {
+                // virage : droite = 3 vibrations courtes, gauche = 2 longues ; annonce lointaine = 1 brève
+                1 -> vibrate(longArrayOf(0, 90, 90, 90, 90, 90))
+                -1 -> vibrate(longArrayOf(0, 300, 150, 300))
+                2 -> vibrate(longArrayOf(0, 60))
+                else -> {}
+            }
         }
+        flushSpeech()
+    }
+
+    // ---------- voix ----------
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var ttsReady = false
+
+    private fun flushSpeech() {
+        if (Nav.speech.isEmpty()) return
+        val list = Nav.speech.toList(); Nav.speech.clear()
+        if (!Nav.voiceOn || !ttsReady) return
+        list.forEach { tts?.speak(it, android.speech.tts.TextToSpeech.QUEUE_ADD, null, "rando-" + System.nanoTime()) }
     }
 
     @Deprecated("Deprecated in Java")
@@ -577,6 +762,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         if (::lm.isInitialized) lm.removeUpdates(this)
         fused?.removeLocationUpdates(fusedCallback)
         sensors?.unregisterListener(this)
+        runCatching { tts?.shutdown() }
         super.onDestroy()
     }
 

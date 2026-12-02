@@ -29,6 +29,14 @@ object Geo {
         return 2 * R * asin(sqrt(h.coerceIn(0.0, 1.0)))
     }
 
+    /** Cap de a vers b, en degrés (0 = nord, 90 = est). */
+    fun bearing(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val p1 = Math.toRadians(lat1); val p2 = Math.toRadians(lat2); val dl = Math.toRadians(lon2 - lon1)
+        val y = sin(dl) * cos(p2)
+        val x = cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl)
+        return (Math.toDegrees(kotlin.math.atan2(y, x)) + 360) % 360
+    }
+
     fun length(pts: List<TP>): Double {
         var d = 0.0
         for (i in 1 until pts.size) d += dist(pts[i - 1], pts[i])

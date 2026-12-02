@@ -452,7 +452,8 @@ class TopoMapView(context: Context) : View(context) {
         val st = Nav.stats.value
         c.drawText("Terminer la rando ?", w / 2, h * 0.27f, text)
         c.drawText("${Geo.fmtKm(st.walked)} · ${fmtDuration(st.elapsedMs)} · ↗ ${st.ascent.toInt()} m", w / 2, h * 0.38f, smallText)
-        c.drawText("Elle sera enregistrée.", w / 2, h * 0.46f, label)
+        c.drawText("🔥 ${st.kcal.toInt()} kcal", w / 2, h * 0.45f + 8f, smallText)
+        c.drawText("Elle sera enregistrée.", w / 2, h * 0.51f, label)
         val (go, end) = stopButtons(w, h)
         c.drawCircle(go.x, go.y, go.r, greenBtn); c.drawText("▶", go.x, go.y + 12f, text)
         c.drawCircle(end.x, end.y, end.r, redBtn); c.drawText("■", end.x, end.y + 12f, text)
@@ -474,7 +475,7 @@ class TopoMapView(context: Context) : View(context) {
             "Altitude" to (st.altitude?.let { "${it.toInt()} m" } ?: "--"),
             "D+ fait" to "${st.ascent.toInt()} m",
             "D- fait" to "${st.descent.toInt()} m",
-            "Moy. km/h" to (if (avg > 0) String.format(Locale.FRANCE, "%.1f", avg * 3.6) else "--"),
+            "Calories" to "${st.kcal.toInt()} kcal",
             (if (p != null) "Arrivée" else "En mouvement") to (if (p != null) eta else fmtDuration(st.movingMs)),
         )
         val top = h * 0.13f; val rowH = h * 0.18f
@@ -486,7 +487,11 @@ class TopoMapView(context: Context) : View(context) {
             c.drawText(fields[i].second, x, y + 64f, if (i == 1 && st.bpmFresh) heartPaint else value)
         }
         c.drawLine(w / 2, top + 10f, w / 2, top + rowH * 4 - 10f, sepPaint)
-        if (st.maxBpm > 0) c.drawText("♥ moy ${st.avgBpm} · max ${st.maxBpm}", w / 2, h * 0.84f, label)
+        val bottom = buildString {
+            if (avg > 0) append(String.format(Locale.FRANCE, "%.1f km/h", avg * 3.6))
+            if (st.maxBpm > 0) { if (isNotEmpty()) append(" · "); append("♥ ${st.avgBpm}/${st.maxBpm}") }
+        }
+        if (bottom.isNotEmpty()) c.drawText(bottom, w / 2, h * 0.84f, label)
         val tw = smallText.measureText("■ Terminer") + 30f
         c.drawRoundRect(RectF(w / 2 - tw / 2, h * 0.87f, w / 2 + tw / 2, h * 0.87f + 38f), 19f, 19f, redBtn)
         c.drawText("■ Terminer", w / 2, h * 0.87f + 27f, smallText)
@@ -517,8 +522,15 @@ class TopoMapView(context: Context) : View(context) {
                     r != null && r.isOutAndBack -> if (p.leg == 0) "Aller · " else "Retour · "
                     else -> "Reste "
                 }
-                line1 = prefix + Geo.fmtKm(p.legRemaining)
-                line2 = "↗ ${p.legUp.toInt()} m   ↘ ${p.legDown.toInt()} m"
+                val t = p.nextTurn
+                if (t != null && p.nextTurnDist < 200) {
+                    // prochain changement de direction
+                    line1 = "${t.arrow}  ${((p.nextTurnDist + 5) / 10).toInt() * 10} m"
+                    line2 = if (t.zigzag) "lacets · reste ${Geo.fmtKm(p.legRemaining)}" else "${prefix.trim()} ${Geo.fmtKm(p.legRemaining)}".replace("Reste Reste", "Reste")
+                } else {
+                    line1 = prefix + Geo.fmtKm(p.legRemaining)
+                    line2 = "↗ ${p.legUp.toInt()} m   ↘ ${p.legDown.toInt()} m"
+                }
             }
         }
         val fl = flash
@@ -579,6 +591,7 @@ class TopoMapView(context: Context) : View(context) {
                     "quit" -> "✕"
                     "stop" -> "■"
                     "search" -> "🔍"
+                    "voice" -> if (Nav.voiceOn) "🔊" else "🔇"
                     "home" -> if (Nav.returning) "⌂✕" else "⌂"
                     "zin" -> "+"
                     "zout" -> "−"
@@ -619,6 +632,7 @@ class TopoMapView(context: Context) : View(context) {
             Btn("home", w * 0.28f, h * 0.24f, r),
             Btn("plan", w * 0.72f, h * 0.24f, r),
             Btn("search", w * 0.14f, h * 0.5f, r),
+            Btn("voice", w * 0.86f, h * 0.5f, r),
             Btn("center", w * 0.30f, h * 0.80f, r),
             Btn("orient", w * 0.5f, h * 0.88f, r),
         )
@@ -636,6 +650,11 @@ class TopoMapView(context: Context) : View(context) {
             "quit" -> onQuit?.invoke()
             "stop" -> { confirmStop = true; controlsUntil = 0; invalidate(); return }
             "search" -> { controlsUntil = 0; onSearch?.invoke(); return }
+            "voice" -> {
+                Nav.voiceOn = !Nav.voiceOn
+                context.getSharedPreferences("nav", Context.MODE_PRIVATE).edit().putBoolean("voice", Nav.voiceOn).apply()
+                say(if (Nav.voiceOn) "Guidage vocal activé" else "Guidage vocal coupé")
+            }
             "plan" -> startPlanning()
             "data" -> { dataPage = true; controlsUntil = 0; invalidate(); return }
             "pquit" -> { planning = false; planWps.clear(); planSegs.clear(); controlsUntil = 0; say("Planification annulée"); return }

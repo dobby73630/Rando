@@ -35,6 +35,7 @@ object HikeStore {
             put("walked", st.walked); put("movingMs", st.movingMs)
             put("ascent", st.ascent); put("descent", st.descent)
             put("avgBpm", st.avgBpm); put("maxBpm", st.maxBpm)
+            put("kcal", st.kcal.toInt())
             put("samples", JSONArray().apply {
                 samples.forEach { s ->
                     put(JSONArray().apply {
