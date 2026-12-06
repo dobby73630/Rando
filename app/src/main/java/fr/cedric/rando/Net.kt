@@ -314,3 +314,52 @@ object SearchIndex {
         out
     }
 }
+
+/**
+ * Réseau de chemins de la zone (OpenStreetMap) envoyé avec la carte :
+ * la montre peut ainsi calculer un itinéraire sur les sentiers SANS réseau.
+ * Format compact : n = [lat·1e5, lon·1e5, …], w = [[type, i1, i2, …], …].
+ */
+object RoutingGraph {
+    private val types = listOf(
+        "path", "footway", "track", "bridleway", "steps", "pedestrian", "cycleway",
+        "living_street", "residential", "service", "unclassified", "tertiary", "secondary", "primary",
+    )
+
+    suspend fun build(b: BBox): String? = withContext(Dispatchers.IO) {
+        // au-delà de ~1500 km² la réponse devient trop lourde : on s'abstient
+        val area = Geo.dist(b.south, b.west, b.north, b.west) * Geo.dist(b.south, b.west, b.south, b.east) / 1e6
+        if (area > 1500) return@withContext null
+        val bb = String.format(java.util.Locale.US, "%.5f,%.5f,%.5f,%.5f", b.south, b.west, b.north, b.east)
+        val q = "[out:json][timeout:120][maxsize:268435456];way[\"highway\"~\"^(${types.joinToString("|")})$\"]($bb);" +
+            "out body qt;>;out skel qt;"
+        val bytes = Http.getBytes("https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(q, "UTF-8"), 180_000)
+            ?: return@withContext null
+        val els = runCatching { JSONObject(String(bytes)).getJSONArray("elements") }.getOrNull() ?: return@withContext null
+        val pos = HashMap<Long, Pair<Int, Int>>()
+        for (i in 0 until els.length()) {
+            val e = els.getJSONObject(i)
+            if (e.optString("type") == "node") pos[e.getLong("id")] = (Math.round(e.getDouble("lat") * 1e5).toInt()) to (Math.round(e.getDouble("lon") * 1e5).toInt())
+        }
+        val index = HashMap<Long, Int>()
+        val nodes = org.json.JSONArray()
+        val ways = org.json.JSONArray()
+        for (i in 0 until els.length()) {
+            val e = els.getJSONObject(i)
+            if (e.optString("type") != "way") continue
+            val hw = e.optJSONObject("tags")?.optString("highway") ?: continue
+            val t = types.indexOf(hw).coerceAtLeast(0)
+            val refs = e.optJSONArray("nodes") ?: continue
+            val w = org.json.JSONArray().put(t)
+            for (k in 0 until refs.length()) {
+                val id = refs.getLong(k)
+                val p = pos[id] ?: continue
+                val idx = index.getOrPut(id) { nodes.put(p.first); nodes.put(p.second); index.size }
+                w.put(idx)
+            }
+            if (w.length() >= 3) ways.put(w)
+        }
+        if (ways.length() == 0) return@withContext null
+        JSONObject().put("n", nodes).put("w", ways).toString()
+    }
+}

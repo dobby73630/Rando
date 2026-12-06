@@ -177,6 +177,14 @@ object PackBuilder {
             near.take(300).forEach { marks.put(it.toJson()) }
         }
         meta.put("pois", marks)
+        // réseau de chemins pour calculer des itinéraires sur la montre sans réseau
+        if (box != null) runCatching {
+            onProgress(PackProgress.Status("Réseau de sentiers (calcul hors ligne)…", null))
+            RoutingGraph.build(box)?.let { g ->
+                File(dir, "graph.json").writeText(g)
+                meta.put("graph", "graph.json")
+            }
+        }
         // index de recherche (rues, lieux…) pour chercher une adresse sur la montre, hors ligne
         if (box != null) runCatching {
             onProgress(PackProgress.Status("Index des rues et lieux…", null))

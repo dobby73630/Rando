@@ -42,7 +42,7 @@ class MapActivity : ComponentActivity(), SensorEventListener {
             val path = runCatching { WearRouter.route(here, dest) }.getOrNull()
             runOnUiThread {
                 if (path != null) Nav.goTo(path, "Itinéraire vers $name")
-                else Nav.goTo(listOf(here, dest), "Pas de réseau : direction à vol d'oiseau")
+                else Nav.goTo(listOf(here, dest), "Pas de chemin connu : direction à vol d'oiseau")
                 map.recenter()
             }
         }.start()
@@ -73,11 +73,14 @@ class MapActivity : ComponentActivity(), SensorEventListener {
         if (free) { if (Nav.packId?.startsWith("free-") != true) Nav.setRoute("free-" + System.currentTimeMillis(), emptyList()) }
         else Nav.setRoute(pack.id, pack.route)
 
+        WearRouter.ctx = applicationContext
+        OfflineRouter.file = pack.graphFile
         map = TopoMapView(this)
         map.setPack(pack)
         map.onQuit = { finish() }
         map.onPlanned = { pts ->
             val np = PackStore.savePlanned(this, pack, pts)
+            if (np.graphFile != null) OfflineRouter.file = np.graphFile
             intent.putExtra("pack", np.id)
             Nav.setRoute(np.id, np.route)
             hikeName = np.name

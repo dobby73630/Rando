@@ -399,7 +399,7 @@ class TopoMapView(context: Context) : View(context) {
             main.post {
                 planBusy = false
                 if (!planning) return@post
-                if (seg == null) say("Pas de réseau → ligne droite")
+                if (seg == null) say("Pas de chemin → ligne droite")
                 planSegs.add(seg ?: listOf(prev, p))
                 invalidate()
             }

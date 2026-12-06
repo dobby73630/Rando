@@ -705,7 +705,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
                     android.os.Handler(Looper.getMainLooper()).post {
                         Nav.rerouting = false
                         if (path != null) { Nav.applyReroute(path, j); vibrate(longArrayOf(0, 150, 100, 150)) }
-                        else Nav.say("Pas de réseau : rejoins le tracé")
+                        else Nav.say("Pas de chemin trouvé : rejoins le tracé")
                         flushSpeech()
                     }
                 }

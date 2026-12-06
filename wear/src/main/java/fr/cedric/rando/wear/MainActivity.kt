@@ -73,7 +73,10 @@ fun WearApp() {
                 packs = PackStore.all(ctx)
                 // transfert Wi-Fi en attente (Android n'a pas laissé démarrer en arrière-plan)
                 if (WifiOffer.pending(ctx)) ctx.startActivity(Intent(ctx, TransferActivity::class.java))
+                GpsWarmup.start(ctx)
                 HikeStore.push(ctx)
+            } else if (e == Lifecycle.Event.ON_PAUSE) {
+                GpsWarmup.stop(ctx)
             }
         }
         owner.lifecycle.addObserver(obs)

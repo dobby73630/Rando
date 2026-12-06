@@ -36,6 +36,7 @@ data class Pack(
     val dir: File,
     val pois: List<WMark> = emptyList(),
     val searchFile: File? = null,
+    val graphFile: File? = null,
 ) {
     val sizeMb: Double get() = (dir.listFiles()?.sumOf { it.length() } ?: 0L) / 1_048_576.0
 }
@@ -93,6 +94,7 @@ object PackStore {
             put("route", route)
             put("distance", Geo.length(pts)); put("ascent", Geo.climb(pts).first)
             base.searchFile?.let { put("search", it.normalize().relativeTo(dir).path) }
+            base.graphFile?.let { put("graph", it.normalize().relativeTo(dir).path) }
             put("pois", org.json.JSONArray().apply {
                 base.pois.forEach { m -> put(org.json.JSONArray().apply { put(m.lat); put(m.lon); put(m.type); put(m.name) }) }
             })
@@ -130,6 +132,7 @@ object PackStore {
             id = o.getString("id"), name = o.optString("name", "Carte"), created = o.optLong("created"),
             layers = layers, bbox = bb, route = route,
             distance = o.optDouble("distance", Geo.length(route)), ascent = o.optDouble("ascent", 0.0), dir = dir,
+            graphFile = o.optString("graph", "").takeIf { it.isNotEmpty() }?.let { File(dir, it) }?.takeIf { it.exists() },
             searchFile = o.optString("search", "").takeIf { it.isNotEmpty() }?.let { File(dir, it) }?.takeIf { it.exists() },
             pois = o.optJSONArray("pois")?.let { a ->
                 (0 until a.length()).mapNotNull { i ->
