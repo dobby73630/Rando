@@ -59,6 +59,11 @@ class TopoMapView(context: Context) : View(context) {
     private val poiBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xEEFFFFFF.toInt() }
     /** Page de données plein écran (temps, cardio, altitude…). */
     private var dataPage = false
+    /** Page « Montées » (ClimbPro). */
+    private var climbPage = false
+    private fun gradeColor(g: Double) = when {
+        g < 0.05 -> 0xFF51CF66.toInt(); g < 0.08 -> 0xFFFCC419.toInt(); g < 0.12 -> 0xFFFF922B.toInt(); else -> 0xFFF03E3E.toInt()
+    }
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF9E9E9E.toInt(); textSize = 20f; textAlign = Paint.Align.CENTER }
     private val value = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = 40f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
     private val heartPaint = Paint(value).apply { color = 0xFFFF4D5E.toInt() }
@@ -213,6 +218,7 @@ class TopoMapView(context: Context) : View(context) {
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         if (confirmStop) { drawConfirmStop(c, w, h); return }
+        if (climbPage && !planning) { drawClimbPage(c, w, h); return }
         if (dataPage && !planning) { drawDataPage(c, w, h); return }
         c.drawColor(if (ambient) 0xFF000000.toInt() else bg)
         mapBearing = if (headingUp) (heading() ?: mapBearing) else 0f
@@ -461,13 +467,87 @@ class TopoMapView(context: Context) : View(context) {
         c.drawText("Terminer", end.x, end.y + end.r + 30f, label)
     }
 
+    private fun drawClimbPage(c: Canvas, w: Float, h: Float) {
+        c.drawColor(0xFF000000.toInt())
+        val r = Nav.route.value
+        val cp = r?.climbProfile
+        val climbs = r?.climbs ?: emptyList()
+        c.drawText("⛰ Montées", w / 2, 50f, smallText)
+        if (r == null || climbs.isEmpty()) {
+            c.drawText(if (r == null) "Pas d'itinéraire" else "Aucune montée notable", w / 2, h / 2, text)
+            c.drawText("(ou tracé sans altitude)", w / 2, h / 2 + 34f, label)
+            return
+        }
+        val d = Nav.progress.value?.done ?: 0.0
+        val (cur, next) = Nav.climbState()
+        val show = if (cur >= 0) cur else next
+        if (show < 0) {
+            c.drawText("Plus de montée 🎉", w / 2, h / 2, text)
+            return
+        }
+        val cl = climbs[show]
+        val sm = cp!!.smooth
+        if (cur >= 0) {
+            val left = Climbs.remainingGain(r.cum, sm, cl, d)
+            c.drawText("Montée ${cur + 1}/${climbs.size} en cours", w / 2, 84f, label)
+            c.drawText("↗ ${left.toInt()} m", w / 2, 132f, Paint(value).apply { textSize = 50f })
+            c.drawText("reste ${Geo.fmtKm(cl.endDist - d)} · moy. ${(cl.avgGrade * 100).toInt()} %", w / 2, 166f, smallText)
+        } else {
+            c.drawText("Prochaine : montée ${show + 1}/${climbs.size}", w / 2, 84f, label)
+            c.drawText("dans ${Geo.fmtKm(cl.startDist - d)}", w / 2, 128f, value)
+            c.drawText("↗ ${cl.gain.toInt()} m · ${Geo.fmtKm(cl.length)} · ${(cl.avgGrade * 100).toInt()} %", w / 2, 164f, smallText)
+        }
+        // mini-profil de la montée, coloré selon la pente
+        val left = w * 0.14f; val right = w * 0.86f; val top = h * 0.42f; val bot = h * 0.70f
+        val minE = cl.startEle - 5; val maxE = cl.endEle.coerceAtLeast(minE + 20) + 5
+        fun px(dd: Double) = (left + (dd - cl.startDist) / cl.length.coerceAtLeast(1.0) * (right - left)).toFloat()
+        fun py(e: Double) = (bot - (e - minE) / (maxE - minE) * (bot - top)).toFloat()
+        val fillP = Paint(Paint.ANTI_ALIAS_FLAG)
+        var k = cl.startIdx
+        while (k < cl.endIdx) {
+            var j = k + 1
+            while (j < cl.endIdx && r.cum[j] - r.cum[k] < 50) j++
+            val g = (sm[j] - sm[k]) / (r.cum[j] - r.cum[k]).coerceAtLeast(1.0)
+            fillP.color = gradeColor(g)
+            val pth = Path().apply {
+                moveTo(px(r.cum[k]), bot); lineTo(px(r.cum[k]), py(sm[k])); lineTo(px(r.cum[j]), py(sm[j])); lineTo(px(r.cum[j]), bot); close()
+            }
+            c.drawPath(pth, fillP)
+            k = j
+        }
+        if (cur >= 0) {
+            // position actuelle sur le profil
+            var i = cl.startIdx
+            while (i < cl.endIdx && r.cum[i] < d) i++
+            val x = px(d.coerceIn(cl.startDist, cl.endDist)); val y = py(sm[i])
+            c.drawCircle(x, y, 9f, arrowEdge); c.drawCircle(x, y, 7f, arrowFill)
+        }
+        c.drawText("${cl.startEle.toInt()} m", left + 30f, bot + 24f, label)
+        c.drawText("${cl.endEle.toInt()} m", right - 30f, top - 6f, label)
+        c.drawText("max ${(cl.maxGrade * 100).toInt()} %", w / 2, bot + 24f, label)
+        // montées suivantes
+        val after = climbs.drop(show + 1).take(2)
+        after.forEachIndexed { i, a ->
+            c.drawText("${show + i + 2}. ↗ ${a.gain.toInt()} m · ${(a.avgGrade * 100).toInt()} % · à ${Geo.fmtKm(a.startDist - d)}", w / 2, h * 0.80f + i * 28f, label)
+        }
+        if (!ambient) scheduleTick()
+    }
+
     private fun drawDataPage(c: Canvas, w: Float, h: Float) {
         c.drawColor(0xFF000000.toInt())
         val st = Nav.stats.value
         val p = Nav.progress.value
-        c.drawText(timeFmt.format(Date()), w / 2, 44f, label)
         val avg = st.avgSpeed
-        val eta = if (p != null && avg > 0.2) timeFmt.format(Date(System.currentTimeMillis() + (p.totalRemaining / avg * 1000).toLong())) else "--:--"
+        val top0 = buildString {
+            append(timeFmt.format(Date()))
+            if (avg > 0) append(String.format(Locale.FRANCE, " · %.1f km/h", avg * 3.6))
+            if (st.maxBpm > 0) append(" · ♥ ${st.avgBpm}/${st.maxBpm}")
+        }
+        c.drawText(top0, w / 2, 44f, label)
+        val etaMs = Nav.eta()
+        val sun = Nav.sun()
+        val late = etaMs != null && sun != null && etaMs > sun.first - 10 * 60_000
+        val eta = etaMs?.let { timeFmt.format(Date(it)) } ?: "--:--"
         val fields = listOf(
             "Temps" to fmtDuration(st.elapsedMs),
             "♥ bpm" to (if (st.bpmFresh) st.bpm.toString() else "--"),
@@ -476,7 +556,7 @@ class TopoMapView(context: Context) : View(context) {
             "D+ fait" to "${st.ascent.toInt()} m",
             "D- fait" to "${st.descent.toInt()} m",
             "Calories" to "${st.kcal.toInt()} kcal",
-            (if (p != null) "Arrivée" else "En mouvement") to (if (p != null) eta else fmtDuration(st.movingMs)),
+            (if (p != null) "Arrivée" else "Coucher ☀") to (if (p != null) eta else sun?.let { timeFmt.format(Date(it.first)) } ?: "--:--"),
         )
         val top = h * 0.13f; val rowH = h * 0.18f
         for (i in fields.indices) {
@@ -484,14 +564,17 @@ class TopoMapView(context: Context) : View(context) {
             val x = if (col == 0) w * 0.31f else w * 0.69f
             val y = top + row * rowH
             c.drawText(fields[i].first, x, y + 22f, label)
-            c.drawText(fields[i].second, x, y + 64f, if (i == 1 && st.bpmFresh) heartPaint else value)
+            c.drawText(fields[i].second, x, y + 64f, if ((i == 1 && st.bpmFresh) || (i == 7 && late)) heartPaint else value)
         }
         c.drawLine(w / 2, top + 10f, w / 2, top + rowH * 4 - 10f, sepPaint)
-        val bottom = buildString {
-            if (avg > 0) append(String.format(Locale.FRANCE, "%.1f km/h", avg * 3.6))
-            if (st.maxBpm > 0) { if (isNotEmpty()) append(" · "); append("♥ ${st.avgBpm}/${st.maxBpm}") }
+        // lumière du jour
+        val bottom = when {
+            sun == null -> ""
+            late -> Nav.turnBackBy()?.takeIf { !Nav.returning && it > System.currentTimeMillis() }
+                ?.let { "⚠ Demi-tour avant ${timeFmt.format(Date(it))}" } ?: "⚠ Nuit à ${timeFmt.format(Date(sun.second))}"
+            else -> "☀ ${timeFmt.format(Date(sun.first))} · nuit ${timeFmt.format(Date(sun.second))}"
         }
-        if (bottom.isNotEmpty()) c.drawText(bottom, w / 2, h * 0.84f, label)
+        if (bottom.isNotEmpty()) c.drawText(bottom, w / 2, h * 0.84f, if (late) Paint(label).apply { color = 0xFFFF6B6B.toInt() } else label)
         val tw = smallText.measureText("■ Terminer") + 30f
         c.drawRoundRect(RectF(w / 2 - tw / 2, h * 0.87f, w / 2 + tw / 2, h * 0.87f + 38f), 19f, 19f, redBtn)
         c.drawText("■ Terminer", w / 2, h * 0.87f + 27f, smallText)
@@ -591,6 +674,7 @@ class TopoMapView(context: Context) : View(context) {
                     "quit" -> "✕"
                     "stop" -> "■"
                     "search" -> "🔍"
+                    "climb" -> "⛰"
                     "voice" -> if (Nav.voiceOn) "🔊" else "🔇"
                     "home" -> if (Nav.returning) "⌂✕" else "⌂"
                     "zin" -> "+"
@@ -631,7 +715,7 @@ class TopoMapView(context: Context) : View(context) {
             Btn("data", w / 2, h * 0.31f, r),
             Btn("home", w * 0.28f, h * 0.24f, r),
             Btn("plan", w * 0.72f, h * 0.24f, r),
-            Btn("search", w * 0.14f, h * 0.5f, r),
+            Btn("climb", w * 0.14f, h * 0.5f, r),
             Btn("voice", w * 0.86f, h * 0.5f, r),
             Btn("center", w * 0.30f, h * 0.80f, r),
             Btn("orient", w * 0.5f, h * 0.88f, r),
@@ -657,6 +741,7 @@ class TopoMapView(context: Context) : View(context) {
             }
             "plan" -> startPlanning()
             "data" -> { dataPage = true; controlsUntil = 0; invalidate(); return }
+            "climb" -> { climbPage = true; controlsUntil = 0; invalidate(); return }
             "pquit" -> { planning = false; planWps.clear(); planSegs.clear(); controlsUntil = 0; say("Planification annulée"); return }
             "undo" -> planUndo()
             "pmode" -> { planTrails = !planTrails; say(if (planTrails) "Suivre les sentiers" else "Ligne droite") }
@@ -688,7 +773,7 @@ class TopoMapView(context: Context) : View(context) {
         override fun onDown(e: MotionEvent) = true
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (dataPage) return true
+            if (dataPage || climbPage) return true
             follow = false
             // le déplacement à l'écran est tourné de l'angle de la carte
             val a = Math.toRadians(mapBearing.toDouble())
@@ -701,10 +786,15 @@ class TopoMapView(context: Context) : View(context) {
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             // glisser vers le haut depuis le bas de l'écran : page de données
-            if (!planning && e1 != null && e1.y > height * 0.75f && vy < -1500 && kotlin.math.abs(vy) > kotlin.math.abs(vx)) {
-                dataPage = true; invalidate(); return true
+            if (planning || kotlin.math.abs(vy) < 1200 || kotlin.math.abs(vy) < kotlin.math.abs(vx)) return false
+            // pages : carte ↑ données ↑ montées (glisser vers le haut), retour en glissant vers le bas
+            when {
+                climbPage -> if (vy > 0) { climbPage = false; dataPage = true }
+                dataPage -> if (vy < 0) { dataPage = false; climbPage = true } else dataPage = false
+                e1 != null && e1.y > height * 0.75f && vy < 0 -> dataPage = true
+                else -> return false
             }
-            return false
+            invalidate(); return true
         }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
@@ -716,6 +806,7 @@ class TopoMapView(context: Context) : View(context) {
                 }
                 return true
             }
+            if (climbPage) { climbPage = false; invalidate(); return true }
             if (dataPage) {
                 // bouton « Terminer » en bas de la page de données
                 if (e.y > height * 0.86f) { dataPage = false; confirmStop = true; invalidate(); return true }

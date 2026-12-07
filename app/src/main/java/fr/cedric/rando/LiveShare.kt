@@ -81,6 +81,13 @@ object LiveShare {
     fun save(ctx: Context, numbers: String, who: String, interval: Int) =
         prefs(ctx).edit().putString("numbers", numbers).putString("who", who).putInt("interval", interval).apply()
 
+    fun smsIntent(nums: List<String>, body: String): Intent =
+        Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:" + nums.joinToString(";")))
+            .putExtra("sms_body", body).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    fun canSendAuto(ctx: Context) =
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+
     fun start(ctx: Context) = ContextCompat.startForegroundService(ctx, Intent(ctx, LiveShareService::class.java))
     fun stop(ctx: Context) = ctx.startService(Intent(ctx, LiveShareService::class.java).setAction("stop"))
 }
@@ -147,10 +154,23 @@ class LiveShareService : Service() {
                 Locale.US, "%s https://maps.google.com/?q=%.5f,%.5f%s", head, loc.latitude, loc.longitude,
                 if (loc.hasAltitude()) " (alt. ${loc.altitude.toInt()} m)" else "",
             ) else "$head (position GPS indisponible)"
-            val sms: SmsManager = if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java)
-            else @Suppress("DEPRECATION") SmsManager.getDefault()
-            LiveShare.numbers(this).split(",", ";", " ").map { it.trim() }.filter { it.length >= 6 }.forEach { n ->
-                sms.sendMultipartTextMessage(n, null, sms.divideMessage(body), null, null)
+            val nums = LiveShare.numbers(this).split(",", ";", " ").map { it.trim() }.filter { it.length >= 6 }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED) {
+                val sms: SmsManager = if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java)
+                else @Suppress("DEPRECATION") SmsManager.getDefault()
+                nums.forEach { n -> sms.sendMultipartTextMessage(n, null, sms.divideMessage(body), null, null) }
+            } else {
+                // envoi automatique bloqué (appli non vérifiée) : notification qui ouvre Messages, SMS prêt
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.createNotificationChannel(NotificationChannel("share_manual", "Position à envoyer", NotificationManager.IMPORTANCE_HIGH))
+                val pi = PendingIntent.getActivity(this, 4, LiveShare.smsIntent(nums, body), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                nm.notify(10, NotificationCompat.Builder(this, "share_manual")
+                    .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                    .setContentTitle("📍 Envoyer ma position")
+                    .setContentText("Touche pour ouvrir le SMS prêt à envoyer")
+                    .setContentIntent(pi).setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .build())
             }
             LiveShare.lastSent.value = System.currentTimeMillis()
             LiveShare.lastError.value = null
@@ -178,8 +198,10 @@ fun ShareScreen() {
     var who by remember { mutableStateOf(LiveShare.who(ctx)) }
     var interval by remember { mutableStateOf(LiveShare.interval(ctx)) }
 
-    val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        if (res[Manifest.permission.SEND_SMS] == true) { LiveShare.save(ctx, numbers, who, interval); LiveShare.start(ctx) }
+    var smsOk by remember { mutableStateOf(LiveShare.canSendAuto(ctx)) }
+    val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        smsOk = LiveShare.canSendAuto(ctx)
+        LiveShare.save(ctx, numbers, who, interval); LiveShare.start(ctx)
     }
 
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -208,6 +230,25 @@ fun ShareScreen() {
                 FilterChip(selected = interval == m, onClick = { interval = m }, label = { Text(if (m < 60) "$m min" else "1 h") })
             }
         }
+        if (!smsOk) {
+            Spacer(Modifier.height(10.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0))) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("Envoi automatique bloqué par Samsung", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Pour une appli installée hors Play Store, Android bloque l'envoi de SMS. Pour l'autoriser :\n" +
+                            "1. Bouton ci-dessous → page de l'appli\n2. Menu ⋮ en haut à droite → « Autoriser les paramètres restreints »\n" +
+                            "3. Autorisations → SMS → Autoriser.\n\nSinon, le partage marche quand même : à chaque envoi, une notification ouvre le SMS prêt, il suffit d'appuyer sur Envoyer.",
+                        fontSize = 13.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(onClick = {
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + ctx.packageName)))
+                    }) { Text("Ouvrir les paramètres de l'appli") }
+                }
+            }
+        }
+        androidx.compose.runtime.LaunchedEffect(active) { smsOk = LiveShare.canSendAuto(ctx) }
         Spacer(Modifier.height(16.dp))
         if (!active) {
             Button(

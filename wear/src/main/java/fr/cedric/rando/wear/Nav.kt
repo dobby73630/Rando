@@ -155,6 +155,10 @@ class ActiveRoute(val pts: List<TP>, val isReturn: Boolean = false) {
         legEnds = detectOutAndBack()?.let { intArrayOf(it, n - 1) } ?: intArrayOf(maxOf(n - 1, 0))
     }
 
+    /** Montées du tracé (« ClimbPro »). */
+    val climbProfile: ClimbProfile by lazy { Climbs.detect(cum, DoubleArray(n) { pts[it].ele }) }
+    val climbs: List<Climb> get() = climbProfile.climbs
+
     /** Changements de direction : cap 20 m avant / 20 m après, > 50° ; les lacets sont regroupés. */
     val turns: List<Turn> by lazy {
         if (n < 3) return@lazy emptyList()
@@ -248,6 +252,7 @@ object Nav {
     private fun activate(r: ActiveRoute?, startIdx: Int = 0) {
         route.value = r
         lastIdx = startIdx; off = false; arrivedNotified = false; lastLeg = 0; offSince = 0
+        inClimb = -1; warnedDark = false
         progress.value = null
         fix.value?.let { f -> if (r != null) progress.value = compute(r, f.lat, f.lon) }
         tick.value = tick.value + 1
@@ -372,6 +377,92 @@ object Nav {
             speech.add(t.words().replaceFirstChar { it.uppercase() })
             turnAlert = if (t.angle >= 0) 1 else -1
         }
+    }
+
+    // ---------- montées (ClimbPro) ----------
+    private var inClimb = -1
+    var climbAlert = false
+        private set
+
+    /** Montée en cours (index) ou -1, et la prochaine montée devant soi. */
+    fun climbState(): Pair<Int, Int> {
+        val r = route.value ?: return -1 to -1
+        val d = progress.value?.done ?: return -1 to (if (r.climbs.isEmpty()) -1 else 0)
+        val cur = r.climbs.indexOfFirst { d >= it.startDist - 5 && d < it.endDist }
+        val next = r.climbs.indexOfFirst { it.startDist > d }
+        return cur to next
+    }
+
+    private fun announceClimbs(p: Progress) {
+        climbAlert = false
+        if (p.isOff) return
+        val (cur, _) = climbState()
+        val r = route.value ?: return
+        if (cur >= 0 && cur != inClimb) {
+            val c = r.climbs[cur]
+            speech.add(
+                "Début de montée ${cur + 1} sur ${r.climbs.size} : ${c.gain.toInt()} mètres de dénivelé sur " +
+                    String.format(java.util.Locale.FRANCE, "%.1f", c.length / 1000) + " kilomètre, ${(c.avgGrade * 100).toInt()} pour cent",
+            )
+            climbAlert = true
+        } else if (cur < 0 && inClimb >= 0) {
+            speech.add("Fin de la montée")
+        }
+        inClimb = cur
+    }
+
+    // ---------- heure d'arrivée et lumière du jour ----------
+    private var warnedDark = false
+
+    /** Coucher du soleil et nuit (ms), à la position actuelle, pour aujourd'hui. */
+    fun sun(): Pair<Long, Long>? {
+        val f = fix.value ?: return null
+        val now = System.currentTimeMillis()
+        val set = Sun.set(f.lat, f.lon, now) ?: return null
+        val dusk = Sun.set(f.lat, f.lon, now, Sun.CIVIL) ?: return null
+        return set to dusk
+    }
+
+    /** Ton rythme comparé aux temps « panneaux » (1.0 = pile le temps des panneaux, pauses comprises). */
+    private fun paceRatio(r: ActiveRoute, p: Progress): Double {
+        val doneH = Effort.hours(p.done, r.cumUp[p.index], r.cumDown[p.index])
+        val elapsedH = stats.value.elapsedMs / 3600_000.0
+        return if (p.done > 800 && elapsedH > 0.25 && doneH > 0.05) (elapsedH / doneH).coerceIn(0.5, 2.5) else 1.0
+    }
+
+    /** Heure d'arrivée estimée (fin du tracé), d'après ton rythme réel. */
+    fun eta(): Long? {
+        val r = route.value ?: return null
+        val p = progress.value ?: return null
+        val n = r.n
+        val h = Effort.hours(p.totalRemaining, r.cumUp[n - 1] - r.cumUp[p.index], r.cumDown[n - 1] - r.cumDown[p.index])
+        return System.currentTimeMillis() + (h * paceRatio(r, p) * 3600_000).toLong()
+    }
+
+    /** Dernière heure pour faire demi-tour ici et rentrer au départ avant la nuit. */
+    fun turnBackBy(): Long? {
+        val r = route.value ?: return null
+        val p = progress.value ?: return null
+        val (_, dusk) = sun() ?: return null
+        if (p.done < 500) return null
+        val backH = Effort.hours(p.done, r.cumDown[p.index], r.cumUp[p.index]) * paceRatio(r, p)
+        return dusk - (backH * 3600_000).toLong()
+    }
+
+    private fun checkDaylight() {
+        if (warnedDark) return
+        val e = eta() ?: return
+        val (set, dusk) = sun() ?: return
+        if (stats.value.elapsedMs < 10 * 60_000 || e < set - 10 * 60_000) return
+        warnedDark = true
+        val tf = java.text.SimpleDateFormat("H 'heures' mm", java.util.Locale.FRANCE)
+        val back = turnBackBy()
+        speech.add(
+            "Attention, arrivée prévue vers ${tf.format(java.util.Date(e))}, la nuit tombe à ${tf.format(java.util.Date(dusk))}" +
+                (if (back != null && back > System.currentTimeMillis() && !returning) ". Pour rentrer de jour, fais demi-tour avant ${tf.format(java.util.Date(back))}" else ""),
+        )
+        message.value = "⚠ Arrivée après la nuit" to System.currentTimeMillis()
+        climbAlert = true
     }
 
     // ---------- calories ----------
@@ -500,6 +591,8 @@ object Nav {
             lastLeg = p.leg
             off = p.isOff
             announceTurns(p)
+            announceClimbs(p)
+            checkDaylight()
             when (alert) {
                 Alert.OFF_ROUTE -> speech.add("Attention, vous quittez le tracé")
                 Alert.BACK_ON -> speech.add("De retour sur le tracé")
@@ -716,7 +809,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
             Nav.Alert.BACK_ON -> vibrate(longArrayOf(0, 120, 100, 120))
             Nav.Alert.ARRIVED -> vibrate(longArrayOf(0, 600, 200, 600))
             Nav.Alert.LEG -> vibrate(longArrayOf(0, 250, 120, 250, 120, 250))
-            null -> when (Nav.turnAlert) {
+            null -> if (Nav.climbAlert) vibrate(longArrayOf(0, 200, 100, 200, 100, 500)) else when (Nav.turnAlert) {
                 // virage : droite = 3 vibrations courtes, gauche = 2 longues ; annonce lointaine = 1 brève
                 1 -> vibrate(longArrayOf(0, 90, 90, 90, 90, 90))
                 -1 -> vibrate(longArrayOf(0, 300, 150, 300))

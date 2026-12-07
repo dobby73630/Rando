@@ -21,6 +21,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Tests (montées, soleil, effort)
+        run: |
+          chmod +x gradlew
+          ./gradlew :wear:testReleaseUnitTest --no-daemon -i | grep -E "AlgoTest|coucher|montée|PASSED|FAILED|tests completed" || true
+          ./gradlew :wear:testReleaseUnitTest --no-daemon
+
       - name: Compiler l'APK
         run: |
           chmod +x gradlew

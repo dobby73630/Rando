@@ -73,6 +73,8 @@ dependencies {
     implementation("androidx.wear:wear-input:1.1.0")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
 
+    testImplementation("junit:junit:4.13.2")
+
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
