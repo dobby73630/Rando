@@ -104,7 +104,9 @@ object HealthExport {
         HealthPermission.getWritePermission(HeartRateRecord::class),
     )
     private val CALORIES = HealthPermission.getWritePermission(androidx.health.connect.client.records.ActiveCaloriesBurnedRecord::class)
-    val PERMISSIONS: Set<String> = REQUIRED + ROUTE_PERMISSION + CALORIES
+    /** Samsung Health ne relit que les « calories totales brûlées » pour une séance. */
+    private val TOTAL_CALORIES = HealthPermission.getWritePermission(androidx.health.connect.client.records.TotalCaloriesBurnedRecord::class)
+    val PERMISSIONS: Set<String> = REQUIRED + ROUTE_PERMISSION + CALORIES + TOTAL_CALORIES
 
     fun available(ctx: Context) = HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE
 
@@ -160,6 +162,18 @@ object HealthExport {
             energy = androidx.health.connect.client.units.Energy.kilocalories(h.kcal.toDouble()),
             metadata = Metadata.manualEntry(clientRecordId = "rando-kcal-${h.id}"),
         )
+        // calories totales = calories actives + métabolisme de base pendant la rando (profil Mifflin-St Jeor)
+        if (h.kcal > 0 && TOTAL_CALORIES in perms) {
+            val prof = UserProfile.json(ctx)
+            val bmrPerDay = 10 * prof.optDouble("w", 75.0) + 6.25 * prof.optDouble("h", 175.0) - 5 * prof.optInt("a", 40) +
+                if (prof.optBoolean("m", true)) 5 else -161
+            val minutes = java.time.Duration.between(start, end).toMinutes().toDouble()
+            records += androidx.health.connect.client.records.TotalCaloriesBurnedRecord(
+                startTime = start, startZoneOffset = o1, endTime = end, endZoneOffset = o2,
+                energy = androidx.health.connect.client.units.Energy.kilocalories(h.kcal + bmrPerDay / 1440.0 * minutes),
+                metadata = Metadata.manualEntry(clientRecordId = "rando-total-kcal-${h.id}"),
+            )
+        }
         val hr = pts.filter { it.hr in 30..230 }.map { HeartRateRecord.Sample(Instant.ofEpochMilli(it.t), it.hr.toLong()) }
         if (hr.isNotEmpty()) records += HeartRateRecord(
             startTime = start, startZoneOffset = o1, endTime = end, endZoneOffset = o2,
