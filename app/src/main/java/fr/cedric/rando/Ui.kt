@@ -88,9 +88,9 @@ fun RandoTheme(content: @Composable () -> Unit) {
 fun StatChip(icon: String, value: String, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.surfaceVariant) {
     Surface(color = tint, shape = RoundedCornerShape(50), modifier = modifier) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(icon, fontSize = 13.sp)
+            Text(icon, fontSize = 13.sp, maxLines = 1, softWrap = false)
             Spacer(Modifier.width(4.dp))
-            Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(value, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
         }
     }
 }
@@ -179,9 +179,11 @@ fun SectionTitle(text: String) {
         modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun StatsRow(dist: Double, up: Double, down: Double, hours: Double, level: Effort.Level?, sac: Int) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    // passe à la ligne si la place manque (grands caractères) au lieu d'écraser les pastilles
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         StatChip("↔", Geo.fmtKm(dist))
         StatChip("↗", "${up.toInt()} m", tint = UpColor.copy(alpha = 0.12f))
         StatChip("↘", "${down.toInt()} m", tint = DownColor.copy(alpha = 0.12f))

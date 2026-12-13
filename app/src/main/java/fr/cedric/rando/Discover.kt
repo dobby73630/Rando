@@ -13,6 +13,7 @@ import android.net.Uri
 import android.util.LruCache
 import android.view.MotionEvent
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -517,6 +518,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
     var error by remember { mutableStateOf<String?>(null) }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val ov = remember { RouteOverlay() }
+    BackHandler { onBack() }   // Retour : revient à la liste, pas à l'accueil
     LaunchedEffect(h.key) {
         try {
             pts = withContext(Dispatchers.IO) {
@@ -576,53 +578,58 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
             }
         }
         Surface(shadowElevation = 12.dp, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (h.photo != null) { NetImage(h.photo, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))); Spacer(Modifier.width(10.dp)) }
-                    Column(Modifier.weight(1f)) {
-                        Text(h.name, style = MaterialTheme.typography.titleMedium)
-                        Text(listOfNotNull(
-                            if (h.source == HikeSource.IDEA) "${ideaIcon(h.category)} ${h.category}" + (h.elevation?.let { " · ${it.toInt()} m" } ?: "") else null,
-                            h.provider, levelLabel(h).takeIf { h.source != HikeSource.IDEA },
-                        ).joinToString(" · "), fontSize = 12.sp, color = Stone)
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
+                // partie qui défile : infos ; les boutons restent toujours visibles en dessous
+                Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (h.photo != null) { NetImage(h.photo, Modifier.size(56.dp).clip(RoundedCornerShape(12.dp))); Spacer(Modifier.width(10.dp)) }
+                        Column(Modifier.weight(1f)) {
+                            Text(h.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(listOfNotNull(
+                                if (h.source == HikeSource.IDEA) "${ideaIcon(h.category)} ${h.category}" + (h.elevation?.let { " · ${it.toInt()} m" } ?: "") else null,
+                                h.provider, levelLabel(h).takeIf { h.source != HikeSource.IDEA },
+                            ).joinToString(" · "), fontSize = 12.sp, color = Stone, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
+                    error?.let { Text(it, color = Color(0xFFC92A2A), modifier = Modifier.padding(top = 6.dp)) }
+                    val p = pts
+                    if (p != null) {
+                        val d = Geo.length(p); val (up, down) = Geo.climb(p)
+                        Spacer(Modifier.height(8.dp))
+                        StatsRow(d, up, down, h.hours ?: Effort.hours(d, up, down), Effort.level(d, up, 0), 0)
+                        ElevationProfile(p)
+                        origin?.let { o ->
+                            val st = Geo.dist(o.first, o.second, p.first().lat, p.first().lon)
+                            Text(if (h.source == HikeSource.IDEA) "Aller-retour depuis ${o.third} : tu pourras déplacer le départ dans le planificateur."
+                                else "Départ à ${Geo.fmtKm(minOf(st, h.fromOrigin))} de ${o.third}", fontSize = 12.sp, color = Stone)
+                        }
+                        if (d > 45_000) Text("Itinéraire de plusieurs jours : pense à n'importer qu'une étape.", fontSize = 12.sp, color = Color(0xFFE8590C))
+                    }
+                    if (h.departure.isNotBlank() && h.departure != "Boucle") Text("🅿️ Départ : ${h.departure}", fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                    if (h.teaser.isNotBlank()) Text(h.teaser, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                    h.webUrl?.let { u ->
+                        TextButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }) {
+                            Text(if (u.endsWith(".pdf")) "📄 Fiche officielle (PDF)" else "🔗 Plus d'infos")
+                        }
+                    }
+                    Text(when (h.source) {
+                        HikeSource.OFFICIAL -> "Données : ${h.provider} (Geotrek)"
+                        HikeSource.OSM -> "Données © contributeurs OpenStreetMap · Waymarked Trails"
+                        HikeSource.IDEA -> "But : Wikidata · chemin : BRouter / OpenStreetMap"
+                    }, fontSize = 10.sp, color = Stone, modifier = Modifier.padding(top = 4.dp))
                 }
-                if (h.departure.isNotBlank() && h.departure != "Boucle") Text("🅿️ Départ : ${h.departure}", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
-                error?.let { Text(it, color = Color(0xFFC92A2A)) }
-                if (h.teaser.isNotBlank()) Text(h.teaser, fontSize = 13.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                val p = pts
-                if (p != null) {
-                    val d = Geo.length(p); val (up, down) = Geo.climb(p)
-                    Spacer(Modifier.height(8.dp))
-                    StatsRow(d, up, down, h.hours ?: Effort.hours(d, up, down), Effort.level(d, up, 0), 0)
-                    ElevationProfile(p)
-                    origin?.let { o ->
-                        val s = Geo.dist(o.first, o.second, p.first().lat, p.first().lon)
-                        Text(if (h.source == HikeSource.IDEA) "Aller-retour depuis ${o.third} : déplace le départ dans le planificateur si besoin."
-                            else "Départ à ${Geo.fmtKm(minOf(s, h.fromOrigin))} de ${o.third}", fontSize = 12.sp, color = Stone)
-                    }
-                    if (d > 45_000) Text("Itinéraire de plusieurs jours : pense à n'importer qu'une étape.", fontSize = 12.sp, color = Color(0xFFE8590C))
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f)) { Text("Retour") }
-                        Button(onClick = {
-                            val r = plan ?: Route(name = h.name, importedTrack = p)
-                            RouteStore(ctx).save(r)
-                            Toast.makeText(ctx, "Ajouté à tes itinéraires", Toast.LENGTH_SHORT).show()
-                            onImported(r)
-                        }, modifier = Modifier.weight(1f)) { Text(if (h.source == HikeSource.IDEA) "Planifier" else "Importer", fontWeight = FontWeight.Bold) }
-                    }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f)) { Text("Retour", maxLines = 1) }
+                    val p = pts
+                    Button(enabled = p != null, onClick = {
+                        if (p == null) return@Button
+                        val r = plan ?: Route(name = h.name, importedTrack = p)
+                        RouteStore(ctx).save(r)
+                        Toast.makeText(ctx, "Ajouté à tes itinéraires", Toast.LENGTH_SHORT).show()
+                        onImported(r)
+                    }, modifier = Modifier.weight(1f)) { Text(if (h.source == HikeSource.IDEA) "Planifier" else "Importer", fontWeight = FontWeight.Bold, maxLines = 1) }
                 }
-                h.webUrl?.let { u ->
-                    TextButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }) {
-                        Text(if (u.endsWith(".pdf")) "📄 Fiche officielle (PDF)" else "🔗 Plus d'infos")
-                    }
-                }
-                Text(when (h.source) {
-                    HikeSource.OFFICIAL -> "Données : ${h.provider} (Geotrek)"
-                    HikeSource.OSM -> "Données © contributeurs OpenStreetMap · Waymarked Trails"
-                    HikeSource.IDEA -> "But : Wikidata · chemin : BRouter / OpenStreetMap"
-                }, fontSize = 10.sp, color = Stone, modifier = Modifier.padding(top = 4.dp))
             }
         }
     }
