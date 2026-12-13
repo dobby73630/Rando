@@ -46,8 +46,11 @@ sleep 30; shot 02_resultats
 adb shell input swipe 540 900 250 450 700;  sleep 4; shot 03_carte_glissee_haut
 adb shell input swipe 400 700 900 1150 700; sleep 4; shot 04_carte_glissee_bas
 adb shell input swipe 540 2050 540 1250 600; sleep 2; shot 05_liste_defilee
-pos=$(pos_text "Pertinence"); [ -n "$pos" ] && adb shell input swipe 900 ${pos#* } 150 ${pos#* } 400; sleep 2
+pos=$(pos_text "Pertinence"); y=${pos#* }
+[ -n "$pos" ] && adb shell input swipe 1000 $y 100 $y 300 && sleep 1 && adb shell input swipe 1000 $y 100 $y 300; sleep 2
 tap_text "Filtres"; sleep 2; shot 06_filtres
+tap_text "Filtres"; sleep 1
+[ -n "$pos" ] && adb shell input swipe 100 $y 1000 $y 300 && sleep 1 && adb shell input swipe 100 $y 1000 $y 300; sleep 2
 tap_text "Masquer la carte"; sleep 2; shot 07_sans_carte
 tap_text "Carte"; sleep 3
 tap_text "Idées"; sleep 3; shot 08_idees

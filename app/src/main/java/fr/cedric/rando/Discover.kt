@@ -503,7 +503,7 @@ private fun IdeaCard(h: Trek, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(h.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(listOfNotNull(ideaIcon(h.category) + " " + h.category, h.elevation?.let { "${it.toInt()} m" }, "à " + Geo.fmtKm(h.fromOrigin),
-                    if (h.fame >= 5) "★ très connu" else if (h.fame >= 2) "connu" else null).joinToString(" · "), fontSize = 12.sp, color = Stone)
+                    if (h.fame >= 5) "★★" else if (h.fame >= 2) "★" else null).joinToString(" · "), fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
