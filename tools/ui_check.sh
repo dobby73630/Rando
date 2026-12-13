@@ -65,6 +65,18 @@ adb shell input swipe 540 900 250 500 600; sleep 3; shot 12c_planif_carte_glisse
 adb shell input keyevent KEYCODE_BACK; sleep 3
 adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 48.073 --ed lon 6.878 --es label "Gérardmer"
 sleep 30; shot 13_gerardmer
+# ---- écran Partage : saisie, enregistrement automatique, SMS de test
+adb shell am force-stop fr.cedric.rando; sleep 2
+adb shell am start -n fr.cedric.rando/.MainActivity; sleep 6
+tap_text "Partage"; sleep 3
+tap_text "Ton prénom"; sleep 1; adb shell input text "Cedric"; sleep 1
+tap_text "Numéro"; sleep 1; adb shell input text "0612345678"; sleep 1
+adb shell input keyevent KEYCODE_BACK; sleep 1
+shot 20_partage_saisi
+tap_text "Itinéraires"; sleep 2; tap_text "Partage"; sleep 2; shot 21_partage_retour
+tap_text "SMS de test"; sleep 4; shot 22_partage_test
+adb shell am force-stop fr.cedric.rando; sleep 1; adb shell am start -n fr.cedric.rando/.MainActivity; sleep 6
+tap_text "Partage"; sleep 2; shot 23_partage_apres_redemarrage
 adb logcat -d -b crash > shots/crash.txt
 adb logcat -d | grep -iE "AndroidRuntime|FATAL|fr.cedric.rando" | tail -100 > shots/logcat.txt
 ls -la shots
