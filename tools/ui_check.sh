@@ -2,12 +2,15 @@
 # Vérification visuelle de l'écran de recherche dans un émulateur (captures dans shots/)
 set -x
 APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+adb shell settings put global hide_error_dialogs 1
+adb shell settings put global anr_show_background 0
+sleep 60   # laisse le système finir de démarrer
 adb install -r -g "$APK"
 adb shell settings put system font_scale ${FONT:-1.3}
 adb shell settings put secure location_mode 3
 adb emu geo fix 6.14 45.60
 mkdir -p shots
-shot() { sleep 1; adb exec-out screencap -p > "shots/$1.png"; }
+shot() { dismiss; sleep 1; adb exec-out screencap -p > "shots/$1.png"; }
 pos_text() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
   python3 - "$1" <<'PY'
@@ -29,6 +32,12 @@ for m in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[
 PY
 )
   echo "tap '$1' -> $xy"; [ -n "$xy" ] && adb shell input tap $xy
+}
+dismiss() {  # ferme une éventuelle fenêtre « ne répond pas » du système
+  for k in 1 2 3; do
+    p=$(pos_text "isn't responding"); [ -z "$p" ] && return
+    w=$(pos_text "Wait"); [ -n "$w" ] && adb shell input tap $w; sleep 2
+  done
 }
 adb logcat -c
 adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 45.60 --ed lon 6.14 --es label "Sainte-Reine"
