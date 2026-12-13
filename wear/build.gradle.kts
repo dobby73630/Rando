@@ -20,8 +20,8 @@ android {
         applicationId = "fr.cedric.rando"
         minSdk = 30
         targetSdk = 34
-        versionCode = 22
-        versionName = "1.8"
+        versionCode = 23
+        versionName = "1.8.1"
     }
 
     signingConfigs {
