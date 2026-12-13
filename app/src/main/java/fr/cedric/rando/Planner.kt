@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package fr.cedric.rando
 
 import android.Manifest
@@ -460,11 +462,11 @@ fun PlannerScreen(
                     Box(Modifier.width(40.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFFD0CCC2)))
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                        StatChip("↔", Geo.fmtKm(dist)); Spacer(Modifier.width(6.dp))
-                        StatChip("↗", "${up.toInt()} m", tint = UpColor.copy(alpha = 0.12f)); Spacer(Modifier.width(6.dp))
-                        StatChip("↘", "${down.toInt()} m", tint = DownColor.copy(alpha = 0.12f)); Spacer(Modifier.width(6.dp))
-                        StatChip("⏱", Effort.fmt(hours)); Spacer(Modifier.width(6.dp))
+                    androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StatChip("↔", Geo.fmtKm(dist))
+                        StatChip("↗", "${up.toInt()} m", tint = UpColor.copy(alpha = 0.12f))
+                        StatChip("↘", "${down.toInt()} m", tint = DownColor.copy(alpha = 0.12f))
+                        StatChip("⏱", Effort.fmt(hours))
                         if (level != null) DifficultyBadge(level, sac)
                     }
 

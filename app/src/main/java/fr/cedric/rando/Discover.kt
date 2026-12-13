@@ -557,6 +557,12 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                         controller.setZoom(14.0)
                         controller.setCenter(GeoPoint(h.lat, h.lon))
                         overlays.add(ov)
+                        // le panneau du bas change de taille quand la fiche se remplit : on recadre le tracé
+                        addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
+                            if (b - t != ob - ot || r - l != or - ol) Geo.bbox(ov.points)?.let { bb ->
+                                v.post { (v as MapView).zoomToBoundingBox(BoundingBox(bb.north, bb.east, bb.south, bb.west), false, 90) }
+                            }
+                        }
                         mapRef = this
                     }
                 },
