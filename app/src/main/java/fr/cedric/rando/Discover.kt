@@ -148,8 +148,34 @@ fun presetDiscoverCenter(lat: Double, lon: Double, label: String) { DiscoverMemo
 
 /** Cadre la carte sur une zone, une fois qu'elle a sa taille réelle (sinon osmdroid cadre sur toute la France). */
 fun MapView.fitTo(b: BoundingBox, border: Int = 24) {
-    if (width > 0 && height > 0) zoomToBoundingBox(b, false, border)
-    else addOnFirstLayoutListener { _, _, _, _, _ -> zoomToBoundingBox(b, false, border) }
+    fitTarget = b; fitBorder = border
+    applyFit()
+}
+
+/** Zone à garder cadrée : recadrée à chaque changement de taille de la carte. */
+private val fitTargets = java.util.WeakHashMap<MapView, Pair<BoundingBox, Int>>()
+private var MapView.fitTarget: BoundingBox?
+    get() = fitTargets[this]?.first
+    set(v) { if (v == null) fitTargets.remove(this) else fitTargets[this] = v to (fitTargets[this]?.second ?: 24) }
+private var MapView.fitBorder: Int
+    get() = fitTargets[this]?.second ?: 24
+    set(v) { fitTargets[this]?.let { fitTargets[this] = it.first to v } }
+
+/** Calcule le zoom nous-mêmes ; ne fait rien tant que la carte n'a pas une taille utile. */
+private fun MapView.applyFit() {
+    val b = fitTarget ?: return
+    if (getTag(R.id.fit_listener) == null) {
+        setTag(R.id.fit_listener, true)
+        addOnLayoutChangeListener { v, l, t, r, bo, ol, ot, or, ob ->
+            if (bo - t != ob - ot || r - l != or - ol) (v as MapView).post { v.applyFit() }
+        }
+    }
+    val w = width - 2 * fitBorder; val h = height - 2 * fitBorder
+    if (w < 80 || h < 80) return
+    val z = MapView.getTileSystem().getBoundingBoxZoom(b, w, h)
+    if (z.isNaN() || z.isInfinite()) return
+    controller.setZoom(z.coerceIn(3.0, 17.0))
+    controller.setCenter(b.centerWithDateLine)
 }
 
 /** Mémoire de la dernière recherche (24 h) : on retrouve la liste en revenant sur l'écran. */
@@ -557,11 +583,6 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                         controller.setZoom(14.0)
                         controller.setCenter(GeoPoint(h.lat, h.lon))
                         overlays.add(ov)
-                        // le panneau du bas change de taille quand la fiche se remplit : on recadre le tracé
-                        addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
-                            if (b - t != ob - ot || r - l != or - ol) Geo.bbox(ov.points)?.let { bb ->
-                                v.post { (v as MapView).zoomToBoundingBox(BoundingBox(bb.north, bb.east, bb.south, bb.west), false, 90) }
-                            }
                         }
                         mapRef = this
                     }
