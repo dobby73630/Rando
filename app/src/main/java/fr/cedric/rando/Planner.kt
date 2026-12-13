@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.draw.clipToBounds
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import org.osmdroid.events.MapEventsReceiver
@@ -363,7 +364,7 @@ fun PlannerScreen(
         // ---------- carte ----------
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().clipToBounds(),
                 factory = { c ->
                     MapView(c).apply {
                         setTileSource(layer.osmdroidSource())

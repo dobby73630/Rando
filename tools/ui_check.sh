@@ -1,0 +1,44 @@
+#!/bin/bash
+# Vérification visuelle de l'écran de recherche dans un émulateur (captures dans shots/)
+set -x
+APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+adb install -r -g "$APK"
+adb shell settings put system font_scale ${FONT:-1.3}
+adb shell settings put secure location_mode 3
+adb emu geo fix 6.14 45.60
+mkdir -p shots
+shot() { sleep 1; adb exec-out screencap -p > "shots/$1.png"; }
+tap_text() {   # touche le 1er élément dont le texte contient $1
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
+  xy=$(python3 - "$1" <<'PY'
+import re,sys
+x=open('/tmp/ui.xml',encoding='utf-8').read()
+for m in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',x):
+    if sys.argv[1].lower() in m.group(1).lower():
+        a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
+PY
+)
+  echo "tap '$1' -> $xy"; [ -n "$xy" ] && adb shell input tap $xy
+}
+adb logcat -c
+adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 45.60 --ed lon 6.14 --es label "Sainte-Reine"
+sleep 6;  shot 01_chargement
+sleep 30; shot 02_resultats
+adb shell input swipe 540 900 250 450 700;  sleep 4; shot 03_carte_glissee_haut
+adb shell input swipe 400 700 900 1150 700; sleep 4; shot 04_carte_glissee_bas
+adb shell input swipe 540 2050 540 1250 600; sleep 2; shot 05_liste_defilee
+tap_text "Filtres"; sleep 2; shot 06_filtres
+tap_text "Masquer la carte"; sleep 2; shot 07_sans_carte
+tap_text "Carte"; sleep 3
+tap_text "Idées"; sleep 3; shot 08_idees
+tap_text "Randos"; sleep 2
+tap_text "Fullie"; sleep 15; shot 09_fiche
+adb shell input swipe 540 600 300 300 600; sleep 3; shot 10_fiche_carte_glissee
+adb shell input keyevent KEYCODE_BACK; sleep 4; shot 11_retour_liste
+tap_text "Idées"; sleep 2; tap_text "Sommet"; sleep 20; shot 12_fiche_idee
+adb shell input keyevent KEYCODE_BACK; sleep 3
+adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 48.073 --ed lon 6.878 --es label "Gérardmer"
+sleep 30; shot 13_gerardmer
+adb logcat -d -b crash > shots/crash.txt
+adb logcat -d | grep -iE "AndroidRuntime|FATAL|fr.cedric.rando" | tail -100 > shots/logcat.txt
+ls -la shots

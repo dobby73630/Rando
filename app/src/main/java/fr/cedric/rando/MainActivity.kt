@@ -109,8 +109,16 @@ class MainActivity : ComponentActivity() {
             else -> null
         }
         if (uri != null) importUri.value = uri
+        // lien direct vers la recherche de randos (utilisé aussi par les tests automatiques)
+        if (i?.getStringExtra("open") == "discover") {
+            if (i.hasExtra("lat")) presetDiscoverCenter(i.getDoubleExtra("lat", 0.0), i.getDoubleExtra("lon", 0.0), i.getStringExtra("label") ?: "ce point")
+            OpenDiscover.value = true
+        }
     }
 }
+
+/** Demande d'ouverture directe de l'écran de recherche. */
+val OpenDiscover = mutableStateOf(false)
 
 @Composable
 fun App(store: RouteStore, importUri: MutableState<Uri?>) {
@@ -143,6 +151,10 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
         } catch (e: Exception) {
             Toast.makeText(ctx, "Import impossible : ${e.message}", Toast.LENGTH_LONG).show()
         }
+    }
+
+    LaunchedEffect(OpenDiscover.value) {
+        if (OpenDiscover.value) { OpenDiscover.value = false; screen = Screen.Discover }
     }
 
     LaunchedEffect(importUri.value) {

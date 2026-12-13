@@ -67,6 +67,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -137,6 +140,15 @@ object Trails {
             ?: runCatching { c.lastLocation.await() }.getOrNull()
         return l?.let { it.latitude to it.longitude }
     }
+}
+
+/** Ouvre la recherche sur un point donné (lien direct, tests automatiques). */
+fun presetDiscoverCenter(lat: Double, lon: Double, label: String) { DiscoverMemory.center = Triple(lat, lon, label) }
+
+/** Cadre la carte sur une zone, une fois qu'elle a sa taille réelle (sinon osmdroid cadre sur toute la France). */
+fun MapView.fitTo(b: BoundingBox, border: Int = 24) {
+    if (width > 0 && height > 0) zoomToBoundingBox(b, false, border)
+    else addOnFirstLayoutListener { _, _, _, _, _ -> zoomToBoundingBox(b, false, border) }
 }
 
 /** Mémoire de la dernière recherche (24 h) : on retrouve la liste en revenant sur l'écran. */
@@ -257,7 +269,7 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
     var selected by remember { mutableStateOf<Trek?>(null) }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val overlay = remember { DeparturesOverlay { selected = it } }
-    DisposableEffect(Unit) { onDispose { mapRef?.onDetach() } }
+    var showMap by remember { mutableStateOf(true) }
 
     fun run(c: Triple<Double, Double, String>, force: Boolean = false) {
         center = c; DiscoverMemory.center = c; DiscoverMemory.radiusKm = radiusKm
@@ -347,50 +359,54 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
     LaunchedEffect(dayHikes.size, ideas.size, tab, c) { mapRef?.invalidate() }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
             RoundButton("←") { onBack() }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text("Randonnées autour", style = MaterialTheme.typography.titleLarge)
-                Text(c?.let { "de ${it.third}" } ?: "Partout en France · gratuit, sans compte", fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Randonnées", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c?.let { "autour de ${it.third}" } ?: "partout en France", fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Spacer(Modifier.width(8.dp))
             RoundButton("📍") { query = ""; searchHere() }
         }
         OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-            placeholder = { Text("Autre lieu ou nom : Annecy, Vercors, GR 96…") },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            placeholder = { Text("Autre lieu ou itinéraire", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { searchQuery() }),
         )
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp)) {
-            Text("Rayon ${radiusKm.toInt()} km", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(92.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp)) {
+            Text("Rayon ${radiusKm.toInt()} km", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Spacer(Modifier.width(8.dp))
             Slider(
                 value = radiusKm, onValueChange = { radiusKm = it.toInt().toFloat() }, valueRange = 5f..50f, steps = 8,
                 onValueChangeFinished = { center?.let { run(it) } }, modifier = Modifier.weight(1f),
             )
         }
-        Box(Modifier.fillMaxWidth().height(190.dp)) {
+        if (showMap) Box(Modifier.fillMaxWidth().height(190.dp).clipToBounds()) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().clipToBounds(),
                 factory = { cx ->
                     MapView(cx).apply {
                         setTileSource(Layer.IGN.osmdroidSource())
                         setMultiTouchControls(true)
                         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                         isTilesScaledToDpi = true
-                        controller.setZoom(11.0)
+                        isHorizontalMapRepetitionEnabled = false; isVerticalMapRepetitionEnabled = false
+                        controller.setZoom(if (c != null) 11.0 else 5.5)
                         controller.setCenter(GeoPoint(c?.first ?: 46.6, c?.second ?: 2.4))
                         overlays.add(overlay)
                         mapRef = this
                     }
                 },
+                onRelease = { it.onDetach(); if (mapRef === it) mapRef = null },
                 update = { mv -> mv.invalidate() },
             )
             if (loading) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 3.dp) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp))
-                    Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers balisés…"; else -> "Idées…" }, fontSize = 12.sp)
+                    Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers balisés…"; else -> "Idées…" }, fontSize = 12.sp, maxLines = 1)
                 }
             }
         }
@@ -398,19 +414,22 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
             val mv = mapRef ?: return@LaunchedEffect
             val cc = c ?: return@LaunchedEffect
             val dLat = radiusKm * 1000 / 111320.0; val dLon = dLat / Math.cos(Math.toRadians(cc.first))
-            mv.post { mv.zoomToBoundingBox(BoundingBox(cc.first + dLat, cc.second + dLon, cc.first - dLat, cc.second - dLon), false, 20) }
+            mv.fitTo(BoundingBox(cc.first + dLat, cc.second + dLon, cc.first - dLat, cc.second - dLon))
         }
         TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Randonnées (${dayHikes.size})") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Idées (${ideas.size})") })
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Randos (${dayHikes.size})", maxLines = 1) })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Idées (${ideas.size})", maxLines = 1) })
         }
         status?.let { Text(it, fontSize = 13.sp, color = Stone, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) }
-        if (tab == 0) {
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = showMap, onClick = { showMap = !showMap }, label = { Text(if (showMap) "🗺 Masquer la carte" else "🗺 Carte") })
+            if (tab == 0) {
                 listOf("Pertinence", "Proximité", "Durée").forEachIndexed { i, s -> FilterChip(selected = sort == i, onClick = { sort = i }, label = { Text(s) }) }
                 FilterChip(selected = loopOnly, onClick = { loopOnly = !loopOnly }, label = { Text("⟲ Boucles") })
                 FilterChip(selected = showFilters || dur >= 0 || dplus >= 0 || level > 0, onClick = { showFilters = !showFilters }, label = { Text("Filtres") })
             }
+        }
+        if (tab == 0) {
             if (showFilters) Column(Modifier.padding(horizontal = 14.dp)) {
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("⏱", fontSize = 13.sp)
@@ -446,11 +465,12 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HikeCard(h: Trek, onClick: () -> Unit) {
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
         Row(Modifier.padding(10.dp)) {
-            h.photo?.let { NetImage(it, Modifier.size(72.dp).clip(RoundedCornerShape(12.dp))); Spacer(Modifier.width(10.dp)) }
+            h.photo?.let { NetImage(it, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))); Spacer(Modifier.width(10.dp)) }
             Column(Modifier.weight(1f)) {
                 Text(h.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -459,7 +479,7 @@ private fun HikeCard(h: Trek, onClick: () -> Unit) {
                     fontSize = 11.sp, color = if (h.source == HikeSource.OFFICIAL) Forest else Stone, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     StatChip("📍", Geo.fmtKm(h.fromOrigin))
                     h.length?.let { StatChip("↔", Geo.fmtKm(it)) }
                     h.ascent?.let { StatChip("↗", "${it.toInt()} m", tint = UpColor.copy(alpha = 0.12f)) }
@@ -497,7 +517,6 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
     var error by remember { mutableStateOf<String?>(null) }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val ov = remember { RouteOverlay() }
-    DisposableEffect(Unit) { onDispose { mapRef?.onDetach() } }
     LaunchedEffect(h.key) {
         try {
             pts = withContext(Dispatchers.IO) {
@@ -522,15 +541,17 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
         } catch (e: Exception) { error = e.message }
     }
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().clipToBounds(),
+                onRelease = { it.onDetach() },
                 factory = { c ->
                     MapView(c).apply {
                         setTileSource(Layer.IGN.osmdroidSource())
                         setMultiTouchControls(true)
                         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                         isTilesScaledToDpi = true
+                        isHorizontalMapRepetitionEnabled = false; isVerticalMapRepetitionEnabled = false
                         controller.setZoom(14.0)
                         controller.setCenter(GeoPoint(h.lat, h.lon))
                         overlays.add(ov)
@@ -541,7 +562,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                     val p = pts
                     if (p != null && ov.points !== p) {
                         ov.points = p
-                        Geo.bbox(p)?.let { b -> mv.post { mv.zoomToBoundingBox(BoundingBox(b.north, b.east, b.south, b.west), false, 90) } }
+                        Geo.bbox(p)?.let { b -> mv.fitTo(BoundingBox(b.north, b.east, b.south, b.west), 90) }
                     }
                     mv.invalidate()
                 },
