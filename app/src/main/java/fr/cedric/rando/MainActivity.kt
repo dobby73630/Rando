@@ -75,6 +75,7 @@ sealed class Screen {
     data object Home : Screen()
     data class Planner(val route: Route?, val live: LiveState? = null) : Screen()
     data object Live : Screen()
+    data object Discover : Screen()
     data class Fix(val hikeId: String) : Screen()
 }
 
@@ -159,8 +160,13 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
             onShowJob = { sendTarget = SendTarget("", null, null) },
             onRename = { r, n -> store.save(r.copy(name = n)); routes = store.all() },
             onLive = { screen = Screen.Live },
+            onDiscover = { screen = Screen.Discover },
             onFixHike = { screen = Screen.Fix(it) },
         )
+        is Screen.Discover -> {
+            BackHandler { screen = Screen.Home }
+            DiscoverScreen(onBack = { screen = Screen.Home }, onImported = { r -> routes = store.all(); screen = Screen.Planner(r) })
+        }
         is Screen.Live -> {
             BackHandler { screen = Screen.Home }
             LiveScreen(onBack = { screen = Screen.Home }, onEdit = { st -> screen = Screen.Planner(null, st) })
@@ -209,6 +215,7 @@ fun HomeScreen(
     onRename: (Route, String) -> Unit,
     onLive: () -> Unit,
     onFixHike: (String) -> Unit,
+    onDiscover: () -> Unit,
 ) {
     val live by LiveHike.state.collectAsState()
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -240,7 +247,10 @@ fun HomeScreen(
                     }
                 },
                 actions = {
-                    if (tab == 0) TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Importer GPX", color = Color.White) }
+                    if (tab == 0) {
+                        TextButton(onClick = onDiscover) { Text("🔍 Chercher", color = Color.White) }
+                        TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("GPX", color = Color.White) }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Forest, titleContentColor = Color.White),
             )
@@ -337,7 +347,8 @@ fun EmptyRoutes() {
             Text("Prépare ta première rando", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             Text("1. « Nouvel itinéraire » : touche la carte pour poser des points, le tracé suit les sentiers.", fontSize = 14.sp)
-            Text("2. Ou « Importer GPX » (Visorando, IGNrando, Komoot…).", fontSize = 14.sp)
+            Text("2. Ou « 🔍 Chercher » : randonnées balisées autour de toi ou d'un lieu, importées en un geste.", fontSize = 14.sp)
+            Text("   Ou « GPX » pour un fichier (Visorando, IGNrando, Komoot…).", fontSize = 14.sp)
             Text("3. « ⌚ Montre » : le tracé et la carte topo partent sur la montre, hors ligne.", fontSize = 14.sp)
         }
     }
