@@ -52,10 +52,13 @@ tap_text "Masquer la carte"; sleep 2; shot 07_sans_carte
 tap_text "Carte"; sleep 3
 tap_text "Idées"; sleep 3; shot 08_idees
 tap_text "Randos"; sleep 2
-tap_text "Fullie"; sleep 15; shot 09_fiche
-adb shell input swipe 540 600 300 300 600; sleep 3; shot 10_fiche_carte_glissee
+tap_text "Parc naturel"; sleep 15; shot 09_fiche
+adb shell input swipe 540 500 250 300 600; sleep 4; shot 10_fiche_carte_glissee
+adb shell input swipe 540 1900 540 1300 500; sleep 2; shot 10b_fiche_defilee
 adb shell input keyevent KEYCODE_BACK; sleep 4; shot 11_retour_liste
-tap_text "Idées"; sleep 2; tap_text "Sommet"; sleep 20; shot 12_fiche_idee
+tap_text "Idées"; sleep 2; tap_text "Sommet"; sleep 25; shot 12_fiche_idee
+tap_text "Planifier"; sleep 8; shot 12b_planificateur
+adb shell input swipe 540 900 250 500 600; sleep 3; shot 12c_planif_carte_glissee
 adb shell input keyevent KEYCODE_BACK; sleep 3
 adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 48.073 --ed lon 6.878 --es label "Gérardmer"
 sleep 30; shot 13_gerardmer
