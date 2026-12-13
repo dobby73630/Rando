@@ -72,6 +72,7 @@ import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import java.net.URLEncoder
 import java.util.Locale
+import kotlin.math.cos
 
 /** Une randonnée balisée trouvée dans OpenStreetMap. */
 data class Trail(
@@ -80,7 +81,7 @@ data class Trail(
     val roundtrip: Boolean, val operator: String,
 ) {
     val kind get() = when (network) {
-        "iwn", "nwn" -> "GR"; "rwn" -> "GR de Pays"; "lwn" -> "PR / local"; else -> "Balisé"
+        "iwn", "nwn", "INT", "NAT" -> "GR"; "rwn", "REG" -> "GR de Pays"; "lwn", "LOC" -> "PR / local"; else -> "Balisé"
     }
     val title get() = when {
         name.isNotBlank() -> name
@@ -96,6 +97,58 @@ data class Trail(
  * lieux via Nominatim, altitudes via Open-Meteo.
  */
 object Trails {
+    /** Waymarked Trails : service gratuit dédié aux itinéraires balisés OSM (plus fiable qu'Overpass). */
+    private const val WMT = "https://hiking.waymarkedtrails.org/api/v1"
+
+    private fun merc(lon: Double, lat: Double): Pair<Double, Double> =
+        lon * 20037508.34 / 180 to Math.log(Math.tan(Math.PI / 4 + Math.toRadians(lat) / 2)) * 6378137
+
+    private fun parseWmt(a: JSONArray): List<Trail> = (0 until a.length()).mapNotNull { i ->
+        val o = a.getJSONObject(i)
+        if (o.optString("type") != "relation") return@mapNotNull null
+        val name = o.optString("name"); val ref = o.optString("ref")
+        if (name.isBlank() && ref.isBlank()) return@mapNotNull null   // tronçons sans nom : inutiles
+        val it = o.optJSONArray("itinerary")
+        val from = it?.optString(0) ?: ""; val to = if (it != null && it.length() > 1) it.optString(it.length() - 1) else ""
+        Trail(o.getLong("id"), name, ref, o.optString("group"), null, Double.NaN, Double.NaN, from, to, from.isNotBlank() && from == to, "")
+    }
+
+    /** Randonnées dans un rayon autour d'un point (classées par importance : GR, GRP, puis local). */
+    suspend fun wmtAround(lat: Double, lon: Double, radiusM: Int): List<Trail>? = withContext(Dispatchers.IO) {
+        val dLat = radiusM / 111320.0; val dLon = radiusM / (111320.0 * cos(Math.toRadians(lat)))
+        val a = merc(lon - dLon, lat - dLat); val b = merc(lon + dLon, lat + dLat)
+        val url = String.format(Locale.US, "%s/list/by_area?bbox=%.0f,%.0f,%.0f,%.0f&limit=100", WMT, a.first, a.second, b.first, b.second)
+        val bytes = Http.getBytes(url, 25000) ?: return@withContext null
+        runCatching { parseWmt(JSONObject(String(bytes)).getJSONArray("results")) }.getOrNull()
+    }
+
+    /** Recherche par nom (dans le monde entier). */
+    suspend fun wmtSearch(q: String): List<Trail>? = withContext(Dispatchers.IO) {
+        val bytes = Http.getBytes("$WMT/list/search?limit=60&query=" + URLEncoder.encode(q, "UTF-8"), 25000) ?: return@withContext null
+        runCatching { parseWmt(JSONObject(String(bytes)).getJSONArray("results")) }.getOrNull()
+    }
+
+    class Details(val length: Double?, val ascent: Double?, val descent: Double?, val roundtrip: Boolean, val description: String, val website: String)
+
+    suspend fun wmtDetails(id: Long): Details? = withContext(Dispatchers.IO) {
+        val b = Http.getBytes("$WMT/details/relation/$id", 25000) ?: return@withContext null
+        runCatching {
+            val o = JSONObject(String(b))
+            val tags = o.optJSONObject("tags") ?: JSONObject()
+            Details(
+                o.optDouble("official_length").takeIf { !it.isNaN() } ?: o.optJSONObject("route")?.optDouble("length")?.takeIf { !it.isNaN() },
+                o.optDouble("ascent").takeIf { !it.isNaN() }, o.optDouble("descent").takeIf { !it.isNaN() },
+                tags.optString("roundtrip") == "yes", o.optString("description"), o.optString("official_website", tags.optString("website")),
+            )
+        }.getOrNull()
+    }
+
+    /** Tracé GPX fourni par Waymarked Trails (morceaux déjà ordonnés). */
+    private suspend fun wmtTrack(id: Long): List<TP>? = withContext(Dispatchers.IO) {
+        val b = Http.getBytes("$WMT/details/relation/$id/geometry/gpx", 30000) ?: return@withContext null
+        val pts = runCatching { Gpx.parse(java.io.ByteArrayInputStream(b)).second }.getOrNull() ?: return@withContext null
+        if (pts.size < 2) null else pts
+    }
 
     /** Géocodage d'un lieu (ville, massif, sommet…). */
     suspend fun geocode(q: String): Triple<Double, Double, String>? = withContext(Dispatchers.IO) {
@@ -136,6 +189,7 @@ object Trails {
 
     /** Tracé complet d'une randonnée : morceaux mis bout à bout, puis altitudes ajoutées. */
     suspend fun track(id: Long): List<TP> = withContext(Dispatchers.IO) {
+        wmtTrack(id)?.let { p -> return@withContext if (p.any { !it.ele.isNaN() }) p else addElevation(p) }
         val q = "[out:json][timeout:25];relation($id);out geom;"
         val b = Overpass.query(q, 60000)
             ?: throw IllegalStateException("tracé indisponible : ${Http.lastError ?: "réseau ?"}")
@@ -236,8 +290,12 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
                 }
                 val c = center!!
                 origin = c
-                var list = Trails.around(c.first, c.second, radius * 1000, nameFilter)
-                if (list.isEmpty() && nameFilter != null) list = Trails.around(c.first, c.second, 60_000, nameFilter)
+                var list: List<Trail>? = if (nameFilter != null) Trails.wmtSearch(nameFilter) else Trails.wmtAround(c.first, c.second, radius * 1000)
+                if (list == null) {
+                    // Waymarked Trails injoignable : on passe par Overpass (sans les tronçons sans nom)
+                    list = Trails.around(c.first, c.second, if (nameFilter != null) 60_000 else radius * 1000, nameFilter)
+                        .filter { it.name.isNotBlank() || it.ref.isNotBlank() }
+                }
                 results = list
                 status = "${list.size} randonnée(s) $where"
             } catch (e: Exception) {
@@ -308,10 +366,10 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
                             StatChip("🥾", t.kind + if (t.ref.isNotBlank() && t.ref != t.title) " ${t.ref}" else "")
                             t.distanceTag?.let { StatChip("↔", Geo.fmtKm(it)) }
                             if (t.roundtrip) StatChip("⟲", "boucle")
-                            origin?.let { o -> StatChip("📍", "à " + Geo.fmtKm(Geo.dist(o.first, o.second, t.lat, t.lon))) }
+                            if (!t.lat.isNaN()) origin?.let { o -> StatChip("📍", "à " + Geo.fmtKm(Geo.dist(o.first, o.second, t.lat, t.lon))) }
                         }
                         if (t.from.isNotBlank() && t.to.isNotBlank() && t.name.isNotBlank())
-                            Text("${t.from} → ${t.to}", fontSize = 12.sp, color = Stone)
+                            Text(if (t.from == t.to) "Boucle depuis ${t.from}" else "${t.from} → ${t.to}", fontSize = 12.sp, color = Stone)
                     }
                 }
             }
@@ -327,7 +385,9 @@ fun TrailDetail(t: Trail, origin: Pair<Double, Double>?, onBack: () -> Unit, onI
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val ov = remember { RouteOverlay() }
     DisposableEffect(Unit) { onDispose { mapRef?.onDetach() } }
+    var details by remember { mutableStateOf<Trails.Details?>(null) }
     LaunchedEffect(t.id) {
+        details = Trails.wmtDetails(t.id)
         try { pts = Trails.track(t.id) } catch (e: Exception) { error = e.message }
     }
     Column(Modifier.fillMaxSize()) {
@@ -367,6 +427,9 @@ fun TrailDetail(t: Trail, origin: Pair<Double, Double>?, onBack: () -> Unit, onI
                 Text(t.title, style = MaterialTheme.typography.titleMedium)
                 Text(listOf(t.kind, t.ref, t.operator).filter { it.isNotBlank() }.distinct().joinToString(" · "), fontSize = 12.sp, color = Stone)
                 error?.let { Text(it, color = Color(0xFFC92A2A)) }
+                details?.description?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
                 val p = pts
                 if (p != null) {
                     val d = Geo.length(p); val (up, down) = Geo.climb(p)
