@@ -5,6 +5,9 @@ on:
     branches: [ probe ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   ui:
     runs-on: ubuntu-latest
@@ -30,6 +33,9 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash tools/ui_check.sh
-      - uses: actions/upload-artifact@v4
+      - name: Publier les captures (branche ui-shots)
         if: always()
-        with: { name: shots, path: shots }
+        run: |
+          cd shots && git init -q && git checkout -q -b ui-shots && git add -A
+          git -c user.name=ci -c user.email=ci@example.com commit -qm "captures ${{ github.sha }}"
+          git push -q -f https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }} ui-shots
