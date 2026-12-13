@@ -4,6 +4,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -49,7 +50,7 @@ fun fmtDuration(ms: Long): String {
 }
 
 @Composable
-fun HikesList(onOpen: (Route) -> Unit) {
+fun HikesList(onOpen: (Route) -> Unit, onFix: (String) -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val version by HikeStore.version.collectAsState()
@@ -118,8 +119,9 @@ fun HikesList(onOpen: (Route) -> Unit) {
                         )
                         }
                       }
-                        Row {
+                        Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
                             TextButton(onClick = { onOpen(h.toRoute()) }) { Text("Carte") }
+                            TextButton(onClick = { onFix(h.id) }) { Text(if (h.corrected) "✓ Corrigée" else "✨ Corriger") }
                             TextButton(onClick = { export(h) }) { Text(if (h.exported) "✓ S. Health" else "→ S. Health") }
                             TextButton(onClick = {
                                 val safe = h.name.replace(Regex("[^A-Za-z0-9À-ÿ _-]"), "_").take(40)

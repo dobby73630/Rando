@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -90,6 +91,12 @@ class RouteOverlay : Overlay() {
     var markers: List<Marker> = emptyList()
     var pois: List<Marker> = emptyList()
     var selected: Int? = null
+    /** Tracé de référence (ancien trajet de la montre), en gris pointillé. */
+    var reference: List<TP> = emptyList()
+    private val refPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 8f; color = 0xAA6B6F68.toInt(); strokeCap = Paint.Cap.ROUND
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(18f, 14f), 0f)
+    }
 
     private fun stroke(c: Int, w: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = w; color = c; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
@@ -115,6 +122,11 @@ class RouteOverlay : Overlay() {
         if (shadow) return
         val pj = mapView.projection
         val pt = Point()
+        if (reference.size >= 2) {
+            val rp = Path()
+            reference.forEachIndexed { i, p -> pj.toPixels(GeoPoint(p.lat, p.lon), pt); if (i == 0) rp.moveTo(pt.x.toFloat(), pt.y.toFloat()) else rp.lineTo(pt.x.toFloat(), pt.y.toFloat()) }
+            c.drawPath(rp, refPaint)
+        }
         // points d'intérêt (sous le tracé)
         if (mapView.zoomLevelDouble >= 12) pois.forEach { m ->
             pj.toPixels(GeoPoint(m.lat, m.lon), pt)
@@ -166,11 +178,15 @@ fun PlannerScreen(
     onSave: (Route) -> Unit,
     onSendRoute: (Route) -> Unit,
     onSendZone: (BBox) -> Unit,
+    /** Modification en direct d'une rando en cours : trajet de référence + départ à la position actuelle. */
+    reference: List<TP> = emptyList(),
+    startAt: TP? = null,
+    onSendRouteOnly: ((Route) -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val editable = initial?.editable ?: true
-    val waypoints = remember { mutableStateListOf<TP>().apply { initial?.waypoints?.let { addAll(it) } } }
+    val waypoints = remember { mutableStateListOf<TP>().apply { initial?.waypoints?.let { addAll(it) }; if (isEmpty()) startAt?.let { add(it) } } }
     val segments = remember { mutableStateListOf<List<TP>>().apply { initial?.segments?.let { addAll(it) } } }
     val infos = remember {
         mutableStateListOf<SegInfo>().apply {
@@ -367,7 +383,7 @@ fun PlannerScreen(
                         if (ContextCompat.checkSelfPermission(c, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
                             ml.enableMyLocation()
                         }
-                        val b = Geo.bbox(initial?.points ?: emptyList())
+                        val b = Geo.bbox(initial?.points?.takeIf { it.isNotEmpty() } ?: (reference + listOfNotNull(startAt)))
                         if (b != null) post { zoomToBoundingBox(BoundingBox(b.north, b.east, b.south, b.west), false, 120) }
                         else ml.runOnFirstFix { post { ml.myLocation?.let { controller.animateTo(it) } } }
                         mapRef = this
@@ -379,6 +395,7 @@ fun PlannerScreen(
                     overlay.markers = markers.toList()
                     overlay.pois = if (showPois) pois.toList() else emptyList()
                     overlay.selected = selected
+                    overlay.reference = reference
                     mv.invalidate()
                 },
             )
@@ -438,7 +455,7 @@ fun PlannerScreen(
         // ---------- panneau du bas ----------
         Surface(shadowElevation = 12.dp, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp)) {
-                Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().clickable { panelOpen = !panelOpen }.padding(top = 8.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
                     Box(Modifier.width(40.dp).height(5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0xFFD0CCC2)))
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -449,7 +466,7 @@ fun PlannerScreen(
                         StatChip("⏱", Effort.fmt(hours)); Spacer(Modifier.width(6.dp))
                         if (level != null) DifficultyBadge(level, sac)
                     }
-                    TextButton(onClick = { panelOpen = !panelOpen }) { Text(if (panelOpen) "▾" else "▴", fontSize = 18.sp) }
+
                 }
 
                 if (sel != null && editable) {
@@ -503,19 +520,28 @@ fun PlannerScreen(
                         FilterChip(selected = false, onClick = { if (!busy) { waypoints.clear(); segments.clear(); infos.clear(); selected = null } }, label = { Text("Effacer") })
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val pad = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 10.dp)
+                if (onSendRouteOnly != null) {
+                    // rando en cours : on renvoie juste le trajet, la montre garde sa carte
+                    Button(onClick = {
+                        if (points.size < 2) { Toast.makeText(ctx, "Trace d'abord le nouveau trajet", Toast.LENGTH_SHORT).show(); return@Button }
+                        onSendRouteOnly(build().copy(name = name.ifBlank { "Nouveau trajet" }))
+                    }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).height(52.dp)) {
+                        Text("Envoyer ce trajet à la montre ⌚", fontWeight = FontWeight.Bold)
+                    }
+                } else Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = {
                         val bb = mapRef?.boundingBox ?: return@OutlinedButton
                         onSendZone(BBox(bb.latSouth, bb.lonWest, bb.latNorth, bb.lonEast))
-                    }, modifier = Modifier.weight(1f)) { Text("Zone → ⌚", maxLines = 1) }
+                    }, modifier = Modifier.weight(1f), contentPadding = pad) { Text("Zone ⌚", maxLines = 1, fontSize = 14.sp) }
                     FilledTonalButton(onClick = {
                         if (points.size < 2 && markers.isEmpty()) return@FilledTonalButton
                         if (name.isBlank()) askName = { n -> name = n; onSave(build()) } else onSave(build())
-                    }, modifier = Modifier.weight(1f)) { Text("Enregistrer", maxLines = 1) }
+                    }, modifier = Modifier.weight(1f), contentPadding = pad) { Text("💾 Garder", maxLines = 1, fontSize = 14.sp) }
                     Button(onClick = {
                         if (points.size < 2) { Toast.makeText(ctx, "Trace d'abord un itinéraire", Toast.LENGTH_SHORT).show(); return@Button }
                         if (name.isBlank()) askName = { n -> name = n; onSendRoute(build()) } else onSendRoute(build())
-                    }, modifier = Modifier.weight(1f)) { Text("Tracé → ⌚", maxLines = 1, fontWeight = FontWeight.Bold) }
+                    }, modifier = Modifier.weight(1.2f), contentPadding = pad) { Text("Tracé ⌚", maxLines = 1, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }

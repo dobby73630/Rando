@@ -74,10 +74,10 @@ object PackStore {
     }
 
     /** Enregistre un itinéraire planifié sur la montre, en réutilisant les cartes d'un paquet existant. */
-    fun savePlanned(ctx: Context, base: Pack, pts: List<TP>): Pack {
+    fun savePlanned(ctx: Context, base: Pack, pts: List<TP>, title: String? = null): Pack {
         val id = "w" + java.util.UUID.randomUUID().toString().take(7)
         val dir = File(root(ctx), id).apply { mkdirs() }
-        val name = "Montre " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date())
+        val name = title ?: ("Montre " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date()))
         val layers = org.json.JSONArray()
         base.layers.forEach { l ->
             val rel = File(base.dir, l.file).normalize().relativeTo(dir).path
@@ -204,6 +204,10 @@ class ReceiverService : WearableListenerService() {
                     // Android refuse de démarrer en arrière-plan : on demande d'ouvrir l'appli
                     Wearable.getMessageClient(this).sendMessage(ev.sourceNodeId, PATH_WIFI_OPEN + ev.path.removePrefix(PATH_WIFI), ByteArray(0))
                 }
+            }
+            ev.path == PATH_NEW_ROUTE -> LiveSync.receiveRoute(this, ev.data)
+            ev.path == PATH_LIVE_REQ -> if (Nav.packId != null) android.os.Handler(android.os.Looper.getMainLooper()).post {
+                LiveSync.force(); LiveSync.maybeSend(this)
             }
             ev.path == "/rando-profile" -> { Profile.save(this, String(ev.data)); Nav.profile = Profile.load(this) }
             ev.path.startsWith(PATH_HIKE_ACK) -> HikeStore.markSent(this, ev.path.removePrefix(PATH_HIKE_ACK))

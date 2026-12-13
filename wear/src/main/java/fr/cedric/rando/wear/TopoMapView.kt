@@ -119,7 +119,8 @@ class TopoMapView(context: Context) : View(context) {
     private val casing = stroke(0xFFFFFFFF.toInt(), 11f)
     private val routePaint = stroke(0xFFE0218A.toInt(), 7f)
     private val downPaint = stroke(0xFF1C7ED6.toInt(), 7f)
-    private val crumbPaint = stroke(0x99545454.toInt(), 3f)
+    private val crumbPaint = stroke(0xFF343A40.toInt(), 5f)
+    private val crumbCasing = stroke(0xDDFFFFFF.toInt(), 9f)
     private val arrowFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF111111.toInt() }
     private val arrowEdge = stroke(0xFFFFFFFF.toInt(), 4f)
     private val accPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x33111111 }
@@ -297,6 +298,7 @@ class TopoMapView(context: Context) : View(context) {
                 val x = ((wx(tp.lon) - cx) * s).toFloat(); val y = ((wy(tp.lat) - cy) * s).toFloat()
                 if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
             }
+            c.drawPath(p, crumbCasing)
             c.drawPath(p, crumbPaint)
         }
         // points d'intérêt et repères (icône toujours à l'endroit, même carte tournée)
@@ -538,35 +540,34 @@ class TopoMapView(context: Context) : View(context) {
         val st = Nav.stats.value
         val p = Nav.progress.value
         val avg = st.avgSpeed
-        val top0 = buildString {
-            append(timeFmt.format(Date()))
-            if (avg > 0) append(String.format(Locale.FRANCE, " · %.1f km/h", avg * 3.6))
-            if (st.maxBpm > 0) append(" · ♥ ${st.avgBpm}/${st.maxBpm}")
-        }
-        c.drawText(top0, w / 2, 44f, label)
+        // ligne du haut courte : l'écran rond coupe les bords
+        val top0 = timeFmt.format(Date()) + if (avg > 0) String.format(Locale.FRANCE, " · %.1f km/h", avg * 3.6) else ""
+        c.drawText(top0, w / 2, 40f, label)
         val etaMs = Nav.eta()
         val sun = Nav.sun()
         val late = etaMs != null && sun != null && etaMs > sun.first - 10 * 60_000
         val eta = etaMs?.let { timeFmt.format(Date(it)) } ?: "--:--"
         val fields = listOf(
             "Temps" to fmtDuration(st.elapsedMs),
-            "♥ bpm" to (if (st.bpmFresh) st.bpm.toString() else "--"),
+            (if (st.avgBpm > 0) "♥ moy ${st.avgBpm}" else "♥ bpm") to (if (st.bpmFresh) st.bpm.toString() else "--"),
             "Distance" to Geo.fmtKm(st.walked),
             "Altitude" to (st.altitude?.let { "${it.toInt()} m" } ?: "--"),
             "D+ fait" to "${st.ascent.toInt()} m",
             "D- fait" to "${st.descent.toInt()} m",
-            "Calories" to "${st.kcal.toInt()} kcal",
+            "kcal" to "${st.kcal.toInt()}",
             (if (p != null) "Arrivée" else "Coucher ☀") to (if (p != null) eta else sun?.let { timeFmt.format(Date(it.first)) } ?: "--:--"),
         )
-        val top = h * 0.13f; val rowH = h * 0.18f
+        val top = h * 0.10f; val rowH = h * 0.165f
+        val v = Paint(value).apply { textSize = 34f }
+        val vr = Paint(heartPaint).apply { textSize = 34f }
         for (i in fields.indices) {
             val row = i / 2; val col = i % 2
             val x = if (col == 0) w * 0.31f else w * 0.69f
             val y = top + row * rowH
             c.drawText(fields[i].first, x, y + 22f, label)
-            c.drawText(fields[i].second, x, y + 64f, if ((i == 1 && st.bpmFresh) || (i == 7 && late)) heartPaint else value)
+            c.drawText(fields[i].second, x, y + 58f, if ((i == 1 && st.bpmFresh) || (i == 7 && late)) vr else v)
         }
-        c.drawLine(w / 2, top + 10f, w / 2, top + rowH * 4 - 10f, sepPaint)
+        c.drawLine(w / 2, top + 10f, w / 2, top + rowH * 4 - 6f, sepPaint)
         // lumière du jour
         val bottom = when {
             sun == null -> ""
@@ -574,7 +575,7 @@ class TopoMapView(context: Context) : View(context) {
                 ?.let { "⚠ Demi-tour avant ${timeFmt.format(Date(it))}" } ?: "⚠ Nuit à ${timeFmt.format(Date(sun.second))}"
             else -> "☀ ${timeFmt.format(Date(sun.first))} · nuit ${timeFmt.format(Date(sun.second))}"
         }
-        if (bottom.isNotEmpty()) c.drawText(bottom, w / 2, h * 0.84f, if (late) Paint(label).apply { color = 0xFFFF6B6B.toInt() } else label)
+        if (bottom.isNotEmpty()) c.drawText(bottom, w / 2, h * 0.815f, if (late) Paint(label).apply { color = 0xFFFF6B6B.toInt() } else label)
         val tw = smallText.measureText("■ Terminer") + 30f
         c.drawRoundRect(RectF(w / 2 - tw / 2, h * 0.87f, w / 2 + tw / 2, h * 0.87f + 38f), 19f, 19f, redBtn)
         c.drawText("■ Terminer", w / 2, h * 0.87f + 27f, smallText)

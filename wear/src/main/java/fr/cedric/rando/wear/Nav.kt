@@ -491,6 +491,7 @@ object Nav {
     }
 
     fun resetStats() {
+        climbSmooth = Double.NaN; baroAlt = Double.NaN
         lastCalT = 0L; gradeAlt = Double.NaN; lastGrade = 0.0
         announcedFar = -1; announcedNear = -1
         synchronized(samples) { samples.clear() }
@@ -504,10 +505,25 @@ object Nav {
         stats.value = s.copy(bpm = bpm, avgBpm = (hrSum / hrCount).toInt(), maxBpm = maxOf(s.maxBpm, bpm), bpmTime = System.currentTimeMillis())
     }
 
+    private var climbSmooth = Double.NaN
+
     fun onPressure(hPa: Float) {
-        baroAlt = android.hardware.SensorManager.getAltitude(android.hardware.SensorManager.PRESSURE_STANDARD_ATMOSPHERE, hPa).toDouble()
+        val raw = android.hardware.SensorManager.getAltitude(android.hardware.SensorManager.PRESSURE_STANDARD_ATMOSPHERE, hPa).toDouble()
+        // lissage du baromètre (bruit de ±1 m à chaque mesure)
+        baroAlt = if (baroAlt.isNaN()) raw else baroAlt + (raw - baroAlt) * 0.15
+        // D+ / D- comptés sur le baromètre SEUL : les recalages d'altitude ne doivent pas compter
+        countClimb(baroAlt, 4.0)
         val off = baroOffset
         if (!off.isNaN()) updateAltitude(baroAlt + off)
+    }
+
+    private fun countClimb(alt: Double, h: Double) {
+        val s = stats.value
+        var up = s.ascent; var down = s.descent
+        if (altRef.isNaN()) altRef = alt
+        else if (alt - altRef >= h) { up += alt - altRef; altRef = alt }
+        else if (altRef - alt >= h) { down += altRef - alt; altRef = alt }
+        if (up != s.ascent || down != s.descent) stats.value = s.copy(ascent = up, descent = down)
     }
 
     /** Altitude de référence au point où l'on est : celle du tracé (fiable) si on est dessus. */
@@ -520,13 +536,9 @@ object Nav {
         return if (f.altitude != null && f.accuracy < 15) f.altitude else null
     }
 
+    /** Altitude affichée (le D+/D- est compté à part). */
     private fun updateAltitude(alt: Double) {
-        val s = stats.value
-        var up = s.ascent; var down = s.descent
-        if (altRef.isNaN()) altRef = alt
-        else if (alt - altRef >= 3) { up += alt - altRef; altRef = alt }
-        else if (altRef - alt >= 3) { down += altRef - alt; altRef = alt }
-        stats.value = s.copy(altitude = alt, ascent = up, descent = down)
+        stats.value = stats.value.copy(altitude = alt)
     }
 
     private fun updateStats(f: NavFix, p: Progress?) {
@@ -535,7 +547,15 @@ object Nav {
         if (!baroAlt.isNaN()) {
             if (ref != null) baroOffset = if (baroOffset.isNaN()) ref - baroAlt else baroOffset + (ref - baroAlt - baroOffset) * 0.05
             if (!baroOffset.isNaN()) updateAltitude(baroAlt + baroOffset)
-        } else if (f.altitude != null) updateAltitude(ref ?: f.altitude)
+        } else if (f.altitude != null) {
+            // pas de baromètre : altitude GPS lissée, seuil plus large (le GPS est imprécis en altitude)
+            val a = ref ?: f.altitude
+            updateAltitude(a)
+            if (f.accuracy < 20) {
+                climbSmooth = if (climbSmooth.isNaN()) a else climbSmooth + (a - climbSmooth) * 0.2
+                countClimb(climbSmooth, 10.0)
+            }
+        }
 
         if (f.accuracy > 30) return
         record(f)
@@ -574,7 +594,7 @@ object Nav {
             if (l.hasAltitude()) l.altitude else null, l.time,
         )
         fix.value = f
-        if (l.accuracy < 40 && !returning) synchronized(breadcrumb) {
+        if (l.accuracy < 40) synchronized(breadcrumb) {
             val last = breadcrumb.lastOrNull()
             if (last == null || Geo.dist(last.lat, last.lon, f.lat, f.lon) > 8) breadcrumb.add(TP(f.lat, f.lon))
         }
@@ -818,6 +838,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
             }
         }
         flushSpeech()
+        LiveSync.maybeSend(this)
     }
 
     // ---------- voix ----------

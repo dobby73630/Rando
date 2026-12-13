@@ -73,7 +73,9 @@ import java.io.File
 
 sealed class Screen {
     data object Home : Screen()
-    data class Planner(val route: Route?) : Screen()
+    data class Planner(val route: Route?, val live: LiveState? = null) : Screen()
+    data object Live : Screen()
+    data class Fix(val hikeId: String) : Screen()
 }
 
 /** Ce qu'on veut envoyer à la montre : un itinéraire, ou une zone sans tracé. */
@@ -156,7 +158,17 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
             onDelete = { store.delete(it.id); routes = store.all() },
             onShowJob = { sendTarget = SendTarget("", null, null) },
             onRename = { r, n -> store.save(r.copy(name = n)); routes = store.all() },
+            onLive = { screen = Screen.Live },
+            onFixHike = { screen = Screen.Fix(it) },
         )
+        is Screen.Live -> {
+            BackHandler { screen = Screen.Home }
+            LiveScreen(onBack = { screen = Screen.Home }, onEdit = { st -> screen = Screen.Planner(null, st) })
+        }
+        is Screen.Fix -> {
+            BackHandler { screen = Screen.Home }
+            FixScreen(s.hikeId, onDone = { screen = Screen.Home })
+        }
         is Screen.Planner -> {
             BackHandler { screen = Screen.Home }
             PlannerScreen(
@@ -168,6 +180,15 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
                 },
                 onSendRoute = { r -> store.save(r); routes = store.all(); sendTarget = SendTarget(r.name, r, null) },
                 onSendZone = { box -> sendTarget = SendTarget("Zone ${java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date())}", null, box) },
+                reference = s.live?.route ?: emptyList(),
+                startAt = s.live?.let { TP(it.lat, it.lon) },
+                onSendRouteOnly = if (s.live == null) null else { r ->
+                    store.save(r); routes = store.all()
+                    LiveHike.sendRoute(ctx, r) { ok ->
+                        Toast.makeText(ctx, if (ok) "Trajet envoyé à la montre ✓" else "Montre injoignable", Toast.LENGTH_LONG).show()
+                    }
+                    screen = Screen.Live
+                },
             )
         }
     }
@@ -186,7 +207,17 @@ fun HomeScreen(
     onDelete: (Route) -> Unit,
     onShowJob: () -> Unit,
     onRename: (Route, String) -> Unit,
+    onLive: () -> Unit,
+    onFixHike: (String) -> Unit,
 ) {
+    val live by LiveHike.state.collectAsState()
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val appCtx = LocalContext.current
+    androidx.compose.runtime.DisposableEffect(owner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) LiveHike.request(appCtx) }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
     val job by PackJob.state.collectAsState()
     val sharing by LiveShare.active.collectAsState()
     var tab by rememberSaveable { mutableStateOf(0) }
@@ -232,6 +263,10 @@ fun HomeScreen(
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 12.dp)) {
+            live?.takeIf { it.fresh }?.let { l ->
+                Spacer(Modifier.height(10.dp))
+                LiveCard(l, onOpen = onLive)
+            }
             job?.let { j ->
                 Spacer(Modifier.height(10.dp))
                 Card(
@@ -253,7 +288,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(10.dp))
             when (tab) {
-                1 -> HikesList(onOpen = onOpen)
+                1 -> HikesList(onOpen = onOpen, onFix = onFixHike)
                 2 -> ShareScreen()
                 else -> {
                     if (routes.isEmpty()) EmptyRoutes()

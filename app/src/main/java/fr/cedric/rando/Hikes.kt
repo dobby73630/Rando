@@ -45,13 +45,14 @@ class Hike(val file: File, o: JSONObject) {
     val maxBpm: Int = o.optInt("maxBpm")
     val exported: Boolean = o.optBoolean("exported", false)
     val kcal: Int = o.optInt("kcal", 0)
-    val samples: List<HikeSample> by lazy {
-        val a = o.optJSONArray("samples") ?: JSONArray()
-        (0 until a.length()).map {
-            val p = a.getJSONArray(it)
-            HikeSample(p.getLong(0), p.getDouble(1), p.getDouble(2), if (p.isNull(3)) Double.NaN else p.getDouble(3), p.optInt(4))
-        }
+    val corrected: Boolean = o.optBoolean("corrected", false)
+    private fun parse(a: JSONArray) = (0 until a.length()).map {
+        val p = a.getJSONArray(it)
+        HikeSample(p.getLong(0), p.getDouble(1), p.getDouble(2), if (p.isNull(3)) Double.NaN else p.getDouble(3), p.optInt(4))
     }
+    val samples: List<HikeSample> by lazy { parse(o.optJSONArray("samples") ?: JSONArray()) }
+    /** Trace GPS d'origine si la trace a été corrigée. */
+    val rawSamples: List<HikeSample>? by lazy { o.optJSONArray("samplesRaw")?.let { parse(it) } }
     val durationMs get() = end - start
 
     fun toRoute(): Route = Route(id = "hike-$id", name = name, importedTrack = samples.map { TP(it.lat, it.lon, it.alt) })
@@ -195,6 +196,13 @@ object HealthExport {
 /** Reçoit les randos envoyées par la montre. */
 class PhoneListenerService : WearableListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onMessageReceived(ev: com.google.android.gms.wearable.MessageEvent) {
+        when (ev.path) {
+            PATH_LIVE -> LiveHike.onMessage(ev.data)
+            PATH_LIVE_END -> LiveHike.onEnd()
+        }
+    }
 
     private fun target(channel: ChannelClient.Channel): File? {
         if (!channel.path.startsWith(PATH_HIKE)) return null

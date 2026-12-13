@@ -69,6 +69,9 @@ object Http {
         }
     }
 
+    /** Dernière erreur HTTP (pour l'afficher). */
+    @Volatile var lastError: String? = null
+
     /** GET binaire ; null si 404 / erreur. */
     fun getBytes(url: String, timeoutMs: Int = 15000): ByteArray? {
         val c = URL(url).openConnection() as HttpURLConnection
@@ -77,7 +80,8 @@ object Http {
             c.setRequestProperty("User-Agent", USER_AGENT)
             if (c.responseCode != 200) {
                 // on vide la réponse d'erreur pour que la connexion reste réutilisable
-                runCatching { c.errorStream?.use { it.readBytes() } }
+                val err = runCatching { c.errorStream?.use { String(it.readBytes()) } }.getOrNull()
+                lastError = "HTTP ${c.responseCode} " + (err?.take(120) ?: "")
                 return null
             }
             c.inputStream.use { ins ->
@@ -86,6 +90,7 @@ object Http {
                 bos.toByteArray()
             }
         } catch (e: Exception) {
+            lastError = e.javaClass.simpleName + " " + (e.message ?: "")
             c.disconnect()
             null
         }
@@ -198,9 +203,23 @@ object Weather {
         val url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon" +
             "&hourly=temperature_2m,precipitation_probability,precipitation,wind_speed_10m,wind_gusts_10m,weather_code" +
             "&timeformat=unixtime&forecast_days=7"
-        val bytes = Http.getBytes(url, 20000) ?: throw IllegalStateException("météo indisponible (réseau ?)")
-        val txt = String(bytes).trim()
-        val arr = if (txt.startsWith("[")) org.json.JSONArray(txt) else org.json.JSONArray().put(JSONObject(txt))
+        var bytes = Http.getBytes(url, 20000)
+        val arr: org.json.JSONArray
+        if (bytes != null) {
+            val txt = String(bytes).trim()
+            arr = if (txt.startsWith("[")) org.json.JSONArray(txt) else org.json.JSONArray().put(JSONObject(txt))
+        } else {
+            // repli : un point à la fois
+            arr = org.json.JSONArray()
+            for (i in idx) {
+                val u = "https://api.open-meteo.com/v1/forecast?latitude=" + String.format(java.util.Locale.US, "%.4f", pts[i].lat) +
+                    "&longitude=" + String.format(java.util.Locale.US, "%.4f", pts[i].lon) +
+                    "&hourly=temperature_2m,precipitation_probability,precipitation,wind_speed_10m,wind_gusts_10m,weather_code" +
+                    "&timeformat=unixtime&forecast_days=7"
+                bytes = Http.getBytes(u, 20000) ?: throw IllegalStateException("météo indisponible : ${Http.lastError ?: "réseau ?"}")
+                arr.put(JSONObject(String(bytes)))
+            }
+        }
         idx.mapIndexed { k, i ->
             val h = arr.getJSONObject(k).getJSONObject("hourly")
             val times = h.getJSONArray("time")

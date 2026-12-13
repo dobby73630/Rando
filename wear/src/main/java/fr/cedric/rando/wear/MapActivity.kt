@@ -70,6 +70,7 @@ class MapActivity : ComponentActivity(), SensorEventListener {
         }
         lifecycle.addObserver(ambient)
         hikeName = if (free) "Découverte" + (base?.let { " · ${it.name}" } ?: "") else pack.name
+        LiveSync.hikeName = hikeName
         if (free) { if (Nav.packId?.startsWith("free-") != true) Nav.setRoute("free-" + System.currentTimeMillis(), emptyList()) }
         else Nav.setRoute(pack.id, pack.route)
 
@@ -157,6 +158,7 @@ class MapActivity : ComponentActivity(), SensorEventListener {
                     Toast.makeText(this, "Rando enregistrée (${Geo.fmtKm(Nav.stats.value.walked)})", Toast.LENGTH_SHORT).show()
                     HikeStore.push(this)
                 }
+                LiveSync.sendEnd(this)
                 NavService.stop(this); Nav.clear()
             }
         }
