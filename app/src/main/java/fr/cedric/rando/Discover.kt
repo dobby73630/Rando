@@ -583,7 +583,6 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                         controller.setZoom(14.0)
                         controller.setCenter(GeoPoint(h.lat, h.lon))
                         overlays.add(ov)
-                        }
                         mapRef = this
                     }
                 },
