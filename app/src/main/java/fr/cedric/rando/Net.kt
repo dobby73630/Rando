@@ -242,7 +242,7 @@ object Pois {
             "node[\"tourism\"~\"alpine_hut|wilderness_hut\"]($bb);node[\"amenity\"=\"shelter\"]($bb);" +
             "node[\"natural\"=\"peak\"][\"name\"]($bb);node[\"amenity\"=\"parking\"]($bb);" +
             "node[\"tourism\"=\"viewpoint\"]($bb););out body 400;"
-        val bytes = Http.getBytes("https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(q, "UTF-8"), 30000)
+        val bytes = Overpass.query(q, 30000)
             ?: throw IllegalStateException("points d'intérêt indisponibles (réseau ?)")
         val els = JSONObject(String(bytes)).getJSONArray("elements")
         (0 until els.length()).mapNotNull {
@@ -306,7 +306,7 @@ object SearchIndex {
             "way[\"highway\"][\"name\"]($bb);node[\"place\"][\"name\"]($bb);node[\"natural\"=\"peak\"][\"name\"]($bb);" +
             "node[\"amenity\"][\"name\"]($bb);node[\"tourism\"][\"name\"]($bb);node[\"shop\"][\"name\"]($bb);" +
             "node[\"historic\"][\"name\"]($bb););out center tags qt;"
-        val bytes = Http.getBytes("https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(q, "UTF-8"), 120_000)
+        val bytes = Overpass.query(q, 120_000)
             ?: return@withContext null
         val els = runCatching { JSONObject(String(bytes)).getJSONArray("elements") }.getOrNull() ?: return@withContext null
         // une même rue est découpée en plusieurs tronçons : on n'en garde qu'un tous les 400 m
@@ -352,7 +352,7 @@ object RoutingGraph {
         val bb = String.format(java.util.Locale.US, "%.5f,%.5f,%.5f,%.5f", b.south, b.west, b.north, b.east)
         val q = "[out:json][timeout:120][maxsize:268435456];way[\"highway\"~\"^(${types.joinToString("|")})$\"]($bb);" +
             "out body qt;>;out skel qt;"
-        val bytes = Http.getBytes("https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(q, "UTF-8"), 180_000)
+        val bytes = Overpass.query(q, 180_000)
             ?: return@withContext null
         val els = runCatching { JSONObject(String(bytes)).getJSONArray("elements") }.getOrNull() ?: return@withContext null
         val pos = HashMap<Long, Pair<Int, Int>>()
@@ -380,5 +380,32 @@ object RoutingGraph {
         }
         if (ways.length() == 0) return@withContext null
         JSONObject().put("n", nodes).put("w", ways).toString()
+    }
+}
+
+
+/**
+ * Overpass (données OpenStreetMap) : le serveur principal est souvent saturé (« 502 / at capacity »).
+ * On essaie plusieurs serveurs publics gratuits, en commençant par le dernier qui a répondu.
+ */
+object Overpass {
+    private val servers = listOf(
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    )
+    @Volatile private var preferred = 0
+
+    fun query(q: String, timeoutMs: Int): ByteArray? {
+        val enc = URLEncoder.encode(q, "UTF-8")
+        for (k in servers.indices) {
+            val i = (preferred + k) % servers.size
+            val b = Http.getBytes(servers[i] + "?data=" + enc, timeoutMs)
+            // une réponse « remark: runtime error » est du JSON valide mais vide : on tente ailleurs
+            if (b != null && !String(b, 0, minOf(b.size, 600)).contains("runtime error")) { preferred = i; return b }
+        }
+        Http.lastError = "serveurs OpenStreetMap saturés, réessaie dans quelques minutes"
+        return null
     }
 }

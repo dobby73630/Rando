@@ -96,7 +96,6 @@ data class Trail(
  * lieux via Nominatim, altitudes via Open-Meteo.
  */
 object Trails {
-    private const val OVERPASS = "https://overpass-api.de/api/interpreter?data="
 
     /** Géocodage d'un lieu (ville, massif, sommet…). */
     suspend fun geocode(q: String): Triple<Double, Double, String>? = withContext(Dispatchers.IO) {
@@ -126,10 +125,10 @@ object Trails {
     suspend fun around(lat: Double, lon: Double, radiusM: Int, nameFilter: String? = null): List<Trail> = withContext(Dispatchers.IO) {
         val nf = nameFilter?.takeIf { it.isNotBlank() }?.let { "[\"name\"~\"${it.replace("\"", "")}\",i]" } ?: ""
         val q = String.format(
-            Locale.US, "[out:json][timeout:60];relation[\"route\"~\"^(hiking|foot)$\"]%s(around:%d,%.5f,%.5f);out tags center;",
+            Locale.US, "[out:json][timeout:25];relation[\"route\"~\"^(hiking|foot)$\"]%s(around:%d,%.5f,%.5f);out tags center;",
             nf, radiusM, lat, lon,
         )
-        val b = Http.getBytes(OVERPASS + URLEncoder.encode(q, "UTF-8"), 70000)
+        val b = Overpass.query(q, 60000)
             ?: throw IllegalStateException("recherche impossible : ${Http.lastError ?: "réseau ?"}")
         val list = parse(JSONObject(String(b)).getJSONArray("elements"))
         list.sortedBy { Geo.dist(lat, lon, it.lat, it.lon) }
@@ -137,8 +136,8 @@ object Trails {
 
     /** Tracé complet d'une randonnée : morceaux mis bout à bout, puis altitudes ajoutées. */
     suspend fun track(id: Long): List<TP> = withContext(Dispatchers.IO) {
-        val q = "[out:json][timeout:60];relation($id);out geom;"
-        val b = Http.getBytes(OVERPASS + URLEncoder.encode(q, "UTF-8"), 70000)
+        val q = "[out:json][timeout:25];relation($id);out geom;"
+        val b = Overpass.query(q, 60000)
             ?: throw IllegalStateException("tracé indisponible : ${Http.lastError ?: "réseau ?"}")
         val rel = JSONObject(String(b)).getJSONArray("elements").getJSONObject(0)
         val members = rel.optJSONArray("members") ?: JSONArray()
