@@ -26,6 +26,11 @@ jobs:
           chmod +x gradlew
           ./gradlew :wear:testReleaseUnitTest --no-daemon -i | grep -E "AlgoTest|coucher|montée|PASSED|FAILED|tests completed" || true
           ./gradlew :wear:testReleaseUnitTest --no-daemon
+          set +e
+          ./gradlew :app:testReleaseUnitTest --no-daemon -i > app-test.log 2>&1; rc=$?
+          grep -E "^(###|  |=====)" app-test.log | grep -v "^  *at \|Gradle\|Task\|task" | head -400
+          [ $rc -ne 0 ] && tail -60 app-test.log
+          exit $rc
 
       - name: Compiler l'APK
         run: |

@@ -1,0 +1,455 @@
+package fr.cedric.rando
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.tan
+
+/**
+ * Moteur de recherche de randonnées, national, gratuit et sans compte.
+ *  - OFFICIAL : portails Geotrek des parcs / départements (API publique), randos sélectionnées et décrites ;
+ *  - OSM      : itinéraires balisés nommés d'OpenStreetMap (Waymarked Trails), partout en France ;
+ *  - IDEA     : buts de balade (sommets, lacs, cascades, châteaux…) via Wikidata, tracé calculé ensuite.
+ * Aucune dépendance Android : testé contre les vrais services à chaque compilation.
+ */
+enum class HikeSource { OFFICIAL, OSM, IDEA }
+
+data class Trek(
+    val key: String,
+    val source: HikeSource,
+    val name: String,
+    /** Point de départ (pour une boucle OSM : point du tracé le plus proche). */
+    val lat: Double, val lon: Double,
+    /** Distance à vol d'oiseau entre le point de recherche et le départ (m). */
+    val fromOrigin: Double,
+    val length: Double? = null,
+    val ascent: Double? = null,
+    val hours: Double? = null,
+    val difficulty: String? = null,
+    /** 1 facile … 4 difficile, 0 inconnu */
+    val level: Int = 0,
+    val loop: Boolean? = null,
+    val multiDay: Boolean = false,
+    val stage: Boolean = false,
+    val departure: String = "",
+    val teaser: String = "",
+    val photo: String? = null,
+    val provider: String = "",
+    val webUrl: String? = null,
+    /** Pour un idée : type (sommet, lac…) et altitude */
+    val category: String = "",
+    val elevation: Double? = null,
+    val fame: Int = 0,
+    /** Tracé déjà connu (OSM), sinon chargé à la demande. */
+    val track: List<TP>? = null,
+    /** Référence technique pour charger le tracé (API Geotrek + id). */
+    val ref: String = "",
+    var score: Double = 0.0,
+) {
+    /** Durée affichable : celle de la source, sinon estimation DIN 33466. */
+    val estHours: Double? get() = hours ?: length?.let { Effort.hours(it, ascent ?: 0.0, ascent ?: 0.0) }
+}
+
+object HikeFinder {
+    const val UA = "CarteRando/1.8 (Android; github.com/dobby73630/rando)"
+    private const val WMT = "https://hiking.waymarkedtrails.org/api/v1"
+
+    /** Portails Geotrek dont l'API v2 est publique (vérifiés par tools/build_geotrek_registry.py). */
+    data class Portal(val api: String, val name: String, val west: Double, val south: Double, val east: Double, val north: Double)
+
+    val PORTALS = listOf(
+        Portal("https://geotrek.parcdesbauges.com/api/v2", "Parc naturel régional du Massif des Bauges", 5.91, 45.495, 6.421, 45.902),
+        Portal("https://geotrek-admin.ecrins-parcnational.fr/api/v2", "Parc national des Écrins", 5.857, 44.432, 6.816, 45.1),
+        Portal("https://admin-pnrgca.openig.org/api/v2", "Grands Causses · Aubrac · Aveyron", 1.924, 43.67, 3.924, 45.033),
+        Portal("https://geotrek65admin.openig.org/api/v2", "Hautes-Pyrénées", -0.283, 42.713, 0.634, 43.267),
+        Portal("https://admin-cd11.openig.org/api/v2", "Aude", 1.855, 42.739, 3.196, 43.474),
+        Portal("https://admin48.openig.org/api/v2", "Lozère", 3.215, 44.179, 3.888, 44.979),
+        Portal("https://admin-ccphg.openig.org/api/v2", "Haute-Garonne (Comminges)", 0.46, 42.721, 0.908, 43.07),
+    )
+
+    // ------------------------------------------------------------------ HTTP
+    @Volatile var lastError: String? = null
+
+    fun get(url: String, timeoutMs: Int = 20000, post: String? = null, accept: String? = null): ByteArray? {
+        repeat(2) { attempt ->
+            val c = URL(url).openConnection() as HttpURLConnection
+            try {
+                c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
+                c.setRequestProperty("User-Agent", UA)
+                accept?.let { c.setRequestProperty("Accept", it) }
+                if (post != null) {
+                    c.requestMethod = "POST"; c.doOutput = true
+                    c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                    c.outputStream.use { it.write(post.toByteArray()) }
+                }
+                val code = c.responseCode
+                if (code == 200) return c.inputStream.use { it.readBytes() }
+                runCatching { c.errorStream?.use { it.readBytes() } }
+                lastError = "HTTP $code (${URL(url).host})"
+                if (code in 400..499 && code != 429) return null
+            } catch (e: Exception) {
+                lastError = "${e.javaClass.simpleName} (${URL(url).host})"
+                c.disconnect()
+            }
+            if (attempt == 0) Thread.sleep(600)
+        }
+        return null
+    }
+
+    private fun json(url: String, timeoutMs: Int = 20000): JSONObject? =
+        get(url, timeoutMs)?.let { runCatching { JSONObject(String(it)) }.getOrNull() }
+
+    private val pool = Executors.newFixedThreadPool(12)
+
+    /** Exécute en parallèle ; null à la place d'une tâche en échec ou trop lente (ordre conservé). */
+    private fun <T> parallel(tasks: List<() -> T>, timeoutS: Long = 40): List<T?> {
+        val fs = tasks.map { t -> pool.submit(Callable { t() }) }
+        val end = System.currentTimeMillis() + timeoutS * 1000
+        return fs.map { f ->
+            runCatching { f.get((end - System.currentTimeMillis()).coerceAtLeast(1), TimeUnit.MILLISECONDS) }
+                .onFailure { f.cancel(true) }.getOrNull()
+        }
+    }
+
+    // ------------------------------------------------------------------ outils
+    private fun merc(lon: Double, lat: Double) = lon * 20037508.34 / 180 to ln(tan(PI / 4 + Math.toRadians(lat) / 2)) * 6378137
+    private fun unmerc(x: Double, y: Double) = TP(Math.toDegrees(2 * atan(exp(y / 6378137)) - PI / 2), x * 180 / 20037508.34)
+
+    private fun box(lat: Double, lon: Double, r: Double): DoubleArray {
+        val dLat = r / 111320.0; val dLon = r / (111320.0 * cos(Math.toRadians(lat)))
+        return doubleArrayOf(lon - dLon, lat - dLat, lon + dLon, lat + dLat)
+    }
+
+    fun norm(s: String): String {
+        val n = java.text.Normalizer.normalize(s.lowercase(Locale.FRENCH), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}"), "").replace(Regex("[^a-z0-9 ]"), " ")
+        return n.split(" ").filter { it.length > 2 && it !in STOP }.joinToString(" ")
+    }
+    private val STOP = setOf("les", "des", "par", "sur", "aux", "boucle", "circuit", "sentier", "tour", "randonnee", "depuis", "une", "the", "via")
+
+    private fun similar(a: String, b: String): Boolean {
+        val x = norm(a).split(" ").toSet(); val y = norm(b).split(" ").toSet()
+        if (x.isEmpty() || y.isEmpty()) return false
+        return x.intersect(y).size.toDouble() / minOf(x.size, y.size) >= 0.6
+    }
+
+    fun stripHtml(s: String): String = s.replace(Regex("<[^>]*>"), " ")
+        .replace("&nbsp;", " ").replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", "\"")
+        .replace("&agrave;", "à").replace("&eacute;", "é").replace("&egrave;", "è").replace("&ecirc;", "ê")
+        .replace("&ccedil;", "ç").replace("&ocirc;", "ô").replace("&acirc;", "â").replace("&icirc;", "î")
+        .replace("&ucirc;", "û").replace("&rsquo;", "’").replace("&laquo;", "«").replace("&raquo;", "»")
+        .replace(Regex("\\s+"), " ").trim()
+
+    // ------------------------------------------------------------------ Geotrek
+    private class Labels(val practice: Map<Int, String>, val difficulty: Map<Int, String>, val route: Map<Int, String>)
+    private val labels = ConcurrentHashMap<String, Labels>()
+
+    private fun labelsOf(api: String): Labels = labels.getOrPut(api) {
+        fun m(ep: String): Map<Int, String> {
+            val o = json("$api/$ep/?language=fr&page_size=200") ?: return emptyMap()
+            val a = o.optJSONArray("results") ?: return emptyMap()
+            return (0 until a.length()).associate { i ->
+                val x = a.getJSONObject(i)
+                x.optInt("id") to (x.optString("name").ifBlank { x.optString("label") }.ifBlank { x.optString("route") })
+            }
+        }
+        Labels(m("trek_practice"), m("trek_difficulty"), m("trek_route"))
+    }
+
+    private val NOT_HIKING = Regex("v[ée]lo|vtt|cyclo|[ée]questre|cheval|canyon|escalade|vertical|ferrata|sp[ée]l[ée]o|kayak|cano[ëe]|ski|gravel|moto|4x4|auto|voiture|\\btrail\\b|running|course", RegexOption.IGNORE_CASE)
+
+    private fun levelOf(label: String?): Int {
+        val l = label?.lowercase(Locale.FRENCH) ?: return 0
+        return when {
+            "très facile" in l || "tres facile" in l -> 1
+            "facile" in l -> 1
+            "moyen" in l || "intermédiaire" in l || "intermediaire" in l -> 2
+            "très difficile" in l || "expert" in l -> 4
+            "difficile" in l || "sportif" in l -> 3
+            else -> 0
+        }
+    }
+
+    fun official(lat: Double, lon: Double, radius: Double): List<Trek> {
+        val b = box(lat, lon, radius)
+        val portals = PORTALS.filter { p -> p.west <= b[2] && p.east >= b[0] && p.south <= b[3] && p.north >= b[1] }
+        if (portals.isEmpty()) return emptyList()
+        val fields = "id,name,departure,departure_geom,length_2d,ascent,duration,difficulty,practice,route,description_teaser,attachments,children,parents,pdf"
+        return parallel(portals.map { p ->
+            {
+                val lab = labelsOf(p.api)
+                val out = ArrayList<Trek>()
+                var url: String? = String.format(Locale.US, "%s/trek/?in_bbox=%.5f,%.5f,%.5f,%.5f&page_size=200&language=fr&fields=%s",
+                    p.api, b[0], b[1], b[2], b[3], fields)
+                var pages = 0
+                while (url != null && pages++ < 5) {
+                    val o = json(url, 25000) ?: break
+                    val a = o.optJSONArray("results") ?: break
+                    for (i in 0 until a.length()) {
+                        val t = a.getJSONObject(i)
+                        val g = t.optJSONArray("departure_geom") ?: continue
+                        val dLon = g.getDouble(0); val dLat = g.getDouble(1)
+                        val d = Geo.dist(lat, lon, dLat, dLon)
+                        if (d > radius) continue
+                        val practice = lab.practice[t.optInt("practice")] ?: ""
+                        val route = lab.route[t.optInt("route")] ?: ""
+                        if (NOT_HIKING.containsMatchIn(practice) || NOT_HIKING.containsMatchIn(route)) continue
+                        val name = t.optString("name").trim()
+                        if (name.isBlank()) continue
+                        val len = t.optDouble("length_2d").takeIf { !it.isNaN() && it > 0 }
+                        val dur = t.optDouble("duration").takeIf { !it.isNaN() && it > 0 }
+                        val children = t.optJSONArray("children")?.length() ?: 0
+                        val parents = t.optJSONArray("parents")?.length() ?: 0
+                        val multi = children > 0 || (dur ?: 0.0) > 14 || (len ?: 0.0) > 45_000
+                        val diff = lab.difficulty[t.optInt("difficulty")]
+                        val photo = t.optJSONArray("attachments")?.let { at ->
+                            (0 until at.length()).map { at.getJSONObject(it) }
+                                .firstOrNull { it.optString("type") == "image" }?.let { it.optString("thumbnail").ifBlank { it.optString("url") } }
+                        }
+                        out.add(Trek(
+                            key = "geo:${p.api.hashCode()}:${t.optInt("id")}", source = HikeSource.OFFICIAL, name = name,
+                            lat = dLat, lon = dLon, fromOrigin = d, length = len,
+                            ascent = t.optDouble("ascent").takeIf { !it.isNaN() && it >= 0 },
+                            hours = dur?.takeIf { it < 48 && !multi }, difficulty = diff, level = levelOf(diff),
+                            loop = when { route.contains("boucle", true) -> true; route.isNotBlank() -> false; else -> null },
+                            multiDay = multi, stage = parents > 0 || name.contains("étape", true),
+                            departure = t.optString("departure"), teaser = stripHtml(t.optString("description_teaser")),
+                            photo = photo?.takeIf { it.startsWith("http") }, provider = p.name,
+                            webUrl = t.optString("pdf").takeIf { it.startsWith("http") },
+                            ref = "${p.api}|${t.optInt("id")}",
+                        ))
+                    }
+                    url = o.optString("next").takeIf { it.startsWith("http") }
+                }
+                out
+            }
+        }).filterNotNull().flatten()
+    }
+
+    /** Tracé d'une rando officielle (géométrie 3D de l'API). */
+    fun officialTrack(ref: String): List<TP>? {
+        val api = ref.substringBefore("|"); val id = ref.substringAfter("|")
+        val o = json("$api/trek/$id/?fields=geometry&format=json", 30000) ?: return null
+        val g = o.optJSONObject("geometry") ?: return null
+        val lines = when (g.optString("type")) {
+            "LineString" -> listOf(g.getJSONArray("coordinates"))
+            "MultiLineString" -> g.getJSONArray("coordinates").let { a -> (0 until a.length()).map { a.getJSONArray(it) } }
+            else -> return null
+        }
+        val pieces = lines.map { l ->
+            (0 until l.length()).map { i ->
+                val c = l.getJSONArray(i)
+                TP(c.getDouble(1), c.getDouble(0), if (c.length() > 2) c.getDouble(2) else Double.NaN)
+            }
+        }
+        return chain(pieces).takeIf { it.size >= 2 }
+    }
+
+    // ------------------------------------------------------------------ OpenStreetMap (Waymarked Trails)
+    private fun chain(pieces: List<List<TP>>): List<TP> {
+        val ps = pieces.filter { it.size >= 2 }
+        if (ps.isEmpty()) return emptyList()
+        val out = ArrayList<TP>(ps[0])
+        if (ps.size > 1) {
+            val p0 = ps[0]; val p1 = ps[1]
+            val dEnd = minOf(Geo.dist(p0.last(), p1.first()), Geo.dist(p0.last(), p1.last()))
+            val dStart = minOf(Geo.dist(p0.first(), p1.first()), Geo.dist(p0.first(), p1.last()))
+            if (dStart < dEnd) out.reverse()
+        }
+        for (k in 1 until ps.size) {
+            val p = ps[k]; val last = out.last()
+            val seg = if (Geo.dist(last, p.last()) < Geo.dist(last, p.first())) p.reversed() else p
+            out.addAll(if (Geo.dist(last, seg.first()) < 1) seg.drop(1) else seg)
+        }
+        return out
+    }
+
+    private class Stub(val id: Long, val name: String, val group: String, val ref: String)
+
+    private fun wmtList(url: String): List<Stub> {
+        val o = json(url, 20000) ?: return emptyList()
+        val a = o.optJSONArray("results") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { i ->
+            val x = a.getJSONObject(i)
+            if (x.optString("type", "relation") != "relation") return@mapNotNull null
+            Stub(x.getLong("id"), x.optString("name"), x.optString("group"), x.optString("ref"))
+        }
+    }
+
+    /** Détail + tracé d'un itinéraire OSM. */
+    fun osmDetails(id: Long, lat: Double, lon: Double): Trek? {
+        val o = json("$WMT/details/relation/$id", 25000) ?: return null
+        val pieces = ArrayList<List<TP>>()
+        fun walk(v: Any?) {
+            when (v) {
+                is JSONObject -> {
+                    if (v.optString("type") == "LineString") {
+                        val c = v.getJSONArray("coordinates")
+                        pieces.add((0 until c.length()).map { c.getJSONArray(it).let { p -> unmerc(p.getDouble(0), p.getDouble(1)) } })
+                        return
+                    }
+                    for (k in v.keys()) if (k != "backward" && k != "tags") walk(v.get(k))
+                }
+                is JSONArray -> for (i in 0 until v.length()) walk(v.get(i))
+            }
+        }
+        walk(o.optJSONObject("route"))
+        val track = chain(pieces)
+        if (track.size < 2) return null
+        val tags = o.optJSONObject("tags") ?: JSONObject()
+        val len = Geo.length(track)
+        val loop = tags.optString("roundtrip") == "yes" || Geo.dist(track.first(), track.last()) < 300
+        val start = if (loop) track.minBy { Geo.dist(lat, lon, it.lat, it.lon) }
+        else listOf(track.first(), track.last()).minBy { Geo.dist(lat, lon, it.lat, it.lon) }
+        val name = o.optString("name").ifBlank { tags.optString("name") }
+        val asc = tags.optString("ascent").filter { it.isDigit() || it == '.' }.toDoubleOrNull()
+        return Trek(
+            key = "osm:$id", source = HikeSource.OSM, name = name,
+            lat = start.lat, lon = start.lon, fromOrigin = Geo.dist(lat, lon, start.lat, start.lon),
+            length = len, ascent = asc, loop = loop,
+            multiDay = len > 45_000, stage = name.contains("étape", true),
+            teaser = stripHtml(o.optString("description").ifBlank { tags.optString("description") }),
+            provider = "OpenStreetMap" + (tags.optString("operator").takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+            webUrl = o.optString("official_website").ifBlank { tags.optString("website") }.takeIf { it.startsWith("http") },
+            difficulty = null, track = track, ref = id.toString(),
+            departure = if (loop) "Boucle" else "",
+        )
+    }
+
+    fun osm(lat: Double, lon: Double, radius: Double, maxDetails: Int = 140): List<Trek> {
+        val n = ceil(radius / 7000.0).toInt().coerceIn(1, 5)
+        val b = box(lat, lon, radius)
+        val tiles = ArrayList<DoubleArray>()
+        for (i in 0 until n) for (j in 0 until n) {
+            val w = b[0] + (b[2] - b[0]) * i / n; val s = b[1] + (b[3] - b[1]) * j / n
+            tiles.add(doubleArrayOf(w, s, w + (b[2] - b[0]) / n, s + (b[3] - b[1]) / n))
+        }
+        val stubs = LinkedHashMap<Long, Stub>()
+        parallel(tiles.map { t ->
+            {
+                val a = merc(t[0], t[1]); val c = merc(t[2], t[3])
+                wmtList(String.format(Locale.US, "%s/list/by_area?bbox=%.0f,%.0f,%.0f,%.0f&limit=100", WMT, a.first, a.second, c.first, c.second))
+            }
+        }).filterNotNull().flatten().forEach { stubs.putIfAbsent(it.id, it) }
+        val named = stubs.values.filter { it.name.isNotBlank() && it.group in setOf("LOC", "REG", "NAT") }.take(maxDetails)
+        return parallel(named.map { s -> { osmDetails(s.id, lat, lon) } }, 60).filterNotNull()
+            .filter { it.fromOrigin <= radius && (it.length ?: 0.0) in 500.0..45_000.0 }
+    }
+
+    /** Recherche d'itinéraires OSM par nom (GR 96, Tour du Lac…). */
+    fun osmByName(q: String, lat: Double, lon: Double): List<Trek> {
+        val stubs = wmtList("$WMT/list/search?limit=40&query=" + URLEncoder.encode(q, "UTF-8"))
+        return parallel(stubs.take(30).map { s -> { osmDetails(s.id, lat, lon) } }, 60).filterNotNull()
+    }
+
+    // ------------------------------------------------------------------ Idées (Wikidata)
+    private val IDEA_TYPES = mapOf(
+        "Q8502" to ("Sommet" to 2.0), "Q207326" to ("Sommet" to 2.0), "Q23397" to ("Lac" to 2.0),
+        "Q34038" to ("Cascade" to 2.0), "Q133056" to ("Col" to 1.2), "Q23413" to ("Château" to 1.5),
+        "Q109607" to ("Ruines" to 1.2), "Q39715" to ("Phare" to 1.5), "Q193475" to ("Dolmen" to 1.2),
+        "Q170980" to ("Menhir" to 1.0), "Q35509" to ("Grotte" to 1.2), "Q108325" to ("Chapelle" to 0.6),
+        "Q1107656" to ("Jardin" to 0.6), "Q54050" to ("Colline" to 1.5), "Q39816" to ("Vallée" to 0.8),
+        "Q185113" to ("Cap" to 1.6), "Q40080" to ("Plage" to 1.0),
+        "Q2143825" to ("Sentier" to 1.0), "Q1361048" to ("Gorges" to 1.8), "Q150784" to ("Canyon" to 1.8),
+        "Q1144661" to ("Point de vue" to 1.8), "Q47521" to ("Gorges" to 1.8), "Q4421" to ("Forêt" to 0.8),
+    )
+
+    fun ideasAround(lat: Double, lon: Double, radius: Double): List<Trek> {
+        val values = IDEA_TYPES.keys.joinToString(" ") { "wd:$it" }
+        val q = """
+            SELECT ?item ?itemLabel ?type ?coord ?sl ?ele ?img WHERE {
+              SERVICE wikibase:around { ?item wdt:P625 ?coord . bd:serviceParam wikibase:center "Point(${String.format(Locale.US, "%.5f %.5f", lon, lat)})"^^geo:wktLiteral .
+                bd:serviceParam wikibase:radius "${String.format(Locale.US, "%.1f", radius / 1000)}" . }
+              ?item wdt:P31 ?type . VALUES ?type { $values }
+              ?item wikibase:sitelinks ?sl .
+              OPTIONAL { ?item wdt:P2044 ?ele . }
+              OPTIONAL { ?item wdt:P18 ?img . }
+              SERVICE wikibase:label { bd:serviceParam wikibase:language "fr,en". }
+            } LIMIT 600""".trimIndent()
+        val b = get("https://query.wikidata.org/sparql?format=json&query=" + URLEncoder.encode(q, "UTF-8"), 30000,
+            accept = "application/sparql-results+json") ?: return emptyList()
+        val rows = runCatching { JSONObject(String(b)).getJSONObject("results").getJSONArray("bindings") }.getOrNull() ?: return emptyList()
+        val byItem = LinkedHashMap<String, Trek>()
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONObject(i)
+            val item = r.getJSONObject("item").getString("value").substringAfterLast("/")
+            val label = r.optJSONObject("itemLabel")?.optString("value") ?: continue
+            if (label.matches(Regex("Q\\d+"))) continue
+            val type = r.getJSONObject("type").getString("value").substringAfterLast("/")
+            val (cat, w) = IDEA_TYPES[type] ?: continue
+            val m = Regex("Point\\(([-0-9.]+) ([-0-9.]+)\\)").find(r.getJSONObject("coord").getString("value")) ?: continue
+            val plon = m.groupValues[1].toDouble(); val plat = m.groupValues[2].toDouble()
+            val sl = r.optJSONObject("sl")?.optString("value")?.toIntOrNull() ?: 0
+            val d = Geo.dist(lat, lon, plat, plon)
+            val prev = byItem[item]
+            val img = r.optJSONObject("img")?.optString("value")?.let {
+                "https://commons.wikimedia.org/wiki/Special:FilePath/" + it.substringAfterLast("/") + "?width=480"
+            }
+            val h = Trek(
+                key = "wd:$item", source = HikeSource.IDEA, name = label.replaceFirstChar { it.titlecase(Locale.FRENCH) },
+                lat = plat, lon = plon, fromOrigin = d, category = cat,
+                elevation = r.optJSONObject("ele")?.optString("value")?.toDoubleOrNull(), fame = sl,
+                photo = img, provider = "Wikidata", webUrl = "https://www.wikidata.org/wiki/$item",
+                score = w * 2 + ln(1.0 + sl) * 1.5 - d / radius,
+            )
+            if (prev == null || h.score > prev.score) byItem[item] = h
+        }
+        // un même sommet peut exister sous deux fiches proches : on garde la plus connue
+        val out = ArrayList<Trek>()
+        for (h in byItem.values.sortedByDescending { it.score }) {
+            if (out.none { Geo.dist(it.lat, it.lon, h.lat, h.lon) < 250 || norm(it.name) == norm(h.name) && Geo.dist(it.lat, it.lon, h.lat, h.lon) < 3000 }) out.add(h)
+        }
+        return out
+    }
+
+    /** Idées : au moins [min] buts, quitte à élargir la zone (jusqu'à 30 km). */
+    fun ideas(lat: Double, lon: Double, radius: Double, min: Int = 10, max: Int = 40): List<Trek> {
+        var r = radius
+        var list = ideasAround(lat, lon, r)
+        while (list.size < min && r < 30_000) { r = minOf(30_000.0, r * 2); list = ideasAround(lat, lon, r) }
+        return list.take(max)
+    }
+
+    // ------------------------------------------------------------------ fusion et classement
+    /** Supprime les doublons OSM d'une rando officielle, puis note tout le monde. */
+    fun merge(official: List<Trek>, osm: List<Trek>, radius: Double): List<Trek> {
+        val keptOsm = osm.filter { o ->
+            official.none { f ->
+                similar(f.name, o.name) && Geo.dist(f.lat, f.lon, o.lat, o.lon) < 6000 ||
+                    Geo.dist(f.lat, f.lon, o.lat, o.lon) < 400 && f.length != null && o.length != null &&
+                    kotlin.math.abs(f.length - o.length) < 0.2 * f.length
+            }
+        }.distinctBy { norm(it.name) + "|" + (it.length?.div(500)?.toInt() ?: 0) }
+        val officialUnique = official.distinctBy { norm(it.name) + "|" + (it.length?.div(300)?.toInt() ?: 0) }
+        val all = officialUnique + keptOsm
+        all.forEach { h ->
+            h.score = (if (h.source == HikeSource.OFFICIAL) 3.0 else 2.0) +
+                (if (h.loop == true) 1.0 else 0.0) +
+                (if (h.teaser.isNotBlank()) 0.3 else 0.0) + (if (h.photo != null) 0.3 else 0.0) -
+                1.5 * h.fromOrigin / radius -
+                (if (h.multiDay) 4.0 else 0.0) - (if (h.stage) 0.8 else 0.0) -
+                (if ((h.length ?: 5000.0) < 1500) 1.0 else 0.0)
+        }
+        return all.sortedByDescending { it.score }
+    }
+
+    /** Recherche complète (bloquante). */
+    fun search(lat: Double, lon: Double, radius: Double): Pair<List<Trek>, List<Trek>> {
+        val f = parallel(listOf({ official(lat, lon, radius) }, { osm(lat, lon, radius) }), 70)
+        val off = f.getOrNull(0) ?: emptyList(); val osm = f.getOrNull(1) ?: emptyList()
+        return merge(off, osm, radius) to ideas(lat, lon, radius)
+    }
+}

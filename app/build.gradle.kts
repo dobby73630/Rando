@@ -21,8 +21,8 @@ android {
         applicationId = "fr.cedric.rando"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.7.2"
+        versionCode = 22
+        versionName = "1.8"
     }
 
     signingConfigs {
@@ -73,6 +73,9 @@ dependencies {
 
     // Carte (IGN / OpenTopoMap)
     implementation("org.osmdroid:osmdroid-android:6.1.20")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 
     // Randos → Health Connect (synchronisé par Samsung Health)
     implementation("androidx.health.connect:connect-client:1.1.0")

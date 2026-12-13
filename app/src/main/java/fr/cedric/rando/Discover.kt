@@ -3,10 +3,20 @@ package fr.cedric.rando
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.net.Uri
+import android.util.LruCache
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,29 +39,37 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -62,97 +81,25 @@ import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Overlay
 import java.net.URLEncoder
 import java.util.Locale
-import kotlin.math.cos
 
-/** Une randonnée balisée trouvée dans OpenStreetMap. */
-data class Trail(
-    val id: Long, val name: String, val ref: String, val network: String,
-    val distanceTag: Double?, val lat: Double, val lon: Double, val from: String, val to: String,
-    val roundtrip: Boolean, val operator: String,
-) {
-    val kind get() = when (network) {
-        "iwn", "nwn", "INT", "NAT" -> "GR"; "rwn", "REG" -> "GR de Pays"; "lwn", "LOC" -> "PR / local"; else -> "Balisé"
-    }
-    val title get() = when {
-        name.isNotBlank() -> name
-        ref.isNotBlank() -> ref
-        from.isNotBlank() && to.isNotBlank() -> "$from → $to"
-        else -> "Randonnée #$id"
-    }
-}
-
-/**
- * Recherche de randonnées gratuite et sans inscription :
- * itinéraires balisés d'OpenStreetMap (GR, GRP, PR, boucles locales) via Overpass,
- * lieux via Nominatim, altitudes via Open-Meteo.
- */
+/** Outils réseau Android de la recherche (géocodage, position, altitudes). */
 object Trails {
-    /** Waymarked Trails : service gratuit dédié aux itinéraires balisés OSM (plus fiable qu'Overpass). */
-    private const val WMT = "https://hiking.waymarkedtrails.org/api/v1"
-
-    private fun merc(lon: Double, lat: Double): Pair<Double, Double> =
-        lon * 20037508.34 / 180 to Math.log(Math.tan(Math.PI / 4 + Math.toRadians(lat) / 2)) * 6378137
-
-    private fun parseWmt(a: JSONArray): List<Trail> = (0 until a.length()).mapNotNull { i ->
-        val o = a.getJSONObject(i)
-        if (o.optString("type") != "relation") return@mapNotNull null
-        val name = o.optString("name"); val ref = o.optString("ref")
-        if (name.isBlank() && ref.isBlank()) return@mapNotNull null   // tronçons sans nom : inutiles
-        val it = o.optJSONArray("itinerary")
-        val from = it?.optString(0) ?: ""; val to = if (it != null && it.length() > 1) it.optString(it.length() - 1) else ""
-        Trail(o.getLong("id"), name, ref, o.optString("group"), null, Double.NaN, Double.NaN, from, to, from.isNotBlank() && from == to, "")
-    }
-
-    /** Randonnées dans un rayon autour d'un point (classées par importance : GR, GRP, puis local). */
-    suspend fun wmtAround(lat: Double, lon: Double, radiusM: Int): List<Trail>? = withContext(Dispatchers.IO) {
-        val dLat = radiusM / 111320.0; val dLon = radiusM / (111320.0 * cos(Math.toRadians(lat)))
-        val a = merc(lon - dLon, lat - dLat); val b = merc(lon + dLon, lat + dLat)
-        val url = String.format(Locale.US, "%s/list/by_area?bbox=%.0f,%.0f,%.0f,%.0f&limit=100", WMT, a.first, a.second, b.first, b.second)
-        val bytes = Http.getBytes(url, 25000) ?: return@withContext null
-        runCatching { parseWmt(JSONObject(String(bytes)).getJSONArray("results")) }.getOrNull()
-    }
-
-    /** Recherche par nom (dans le monde entier). */
-    suspend fun wmtSearch(q: String): List<Trail>? = withContext(Dispatchers.IO) {
-        val bytes = Http.getBytes("$WMT/list/search?limit=60&query=" + URLEncoder.encode(q, "UTF-8"), 25000) ?: return@withContext null
-        runCatching { parseWmt(JSONObject(String(bytes)).getJSONArray("results")) }.getOrNull()
-    }
-
-    class Details(val length: Double?, val ascent: Double?, val descent: Double?, val roundtrip: Boolean, val description: String, val website: String)
-
-    suspend fun wmtDetails(id: Long): Details? = withContext(Dispatchers.IO) {
-        val b = Http.getBytes("$WMT/details/relation/$id", 25000) ?: return@withContext null
-        runCatching {
-            val o = JSONObject(String(b))
-            val tags = o.optJSONObject("tags") ?: JSONObject()
-            Details(
-                o.optDouble("official_length").takeIf { !it.isNaN() } ?: o.optJSONObject("route")?.optDouble("length")?.takeIf { !it.isNaN() },
-                o.optDouble("ascent").takeIf { !it.isNaN() }, o.optDouble("descent").takeIf { !it.isNaN() },
-                tags.optString("roundtrip") == "yes", o.optString("description"), o.optString("official_website", tags.optString("website")),
-            )
-        }.getOrNull()
-    }
-
-    /** Tracé GPX fourni par Waymarked Trails (morceaux déjà ordonnés). */
-    private suspend fun wmtTrack(id: Long): List<TP>? = withContext(Dispatchers.IO) {
-        val b = Http.getBytes("$WMT/details/relation/$id/geometry/gpx", 30000) ?: return@withContext null
-        val pts = runCatching { Gpx.parse(java.io.ByteArrayInputStream(b)).second }.getOrNull() ?: return@withContext null
-        if (pts.size < 2) null else pts
-    }
-
     /** Géocodage d'un lieu (ville, massif, sommet…). */
     suspend fun geocode(q: String): Triple<Double, Double, String>? = withContext(Dispatchers.IO) {
-        val url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=fr&q=" + URLEncoder.encode(q, "UTF-8")
+        val url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=fr&accept-language=fr&q=" + URLEncoder.encode(q, "UTF-8")
         val b = Http.getBytes(url, 15000) ?: return@withContext null
         val a = runCatching { JSONArray(String(b)) }.getOrNull() ?: return@withContext null
         if (a.length() == 0) return@withContext null
@@ -160,71 +107,9 @@ object Trails {
         Triple(o.getString("lat").toDouble(), o.getString("lon").toDouble(), o.optString("display_name").substringBefore(","))
     }
 
-    private fun parse(els: JSONArray): List<Trail> = (0 until els.length()).mapNotNull { i ->
-        val e = els.getJSONObject(i)
-        val t = e.optJSONObject("tags") ?: return@mapNotNull null
-        val c = e.optJSONObject("center") ?: return@mapNotNull null
-        // super-itinéraires (GR complets découpés en étapes) : trop longs pour la montre
-        if (t.optString("type") == "superroute") return@mapNotNull null
-        Trail(
-            e.getLong("id"), t.optString("name"), t.optString("ref"), t.optString("network"),
-            t.optString("distance").replace(",", ".").filter { it.isDigit() || it == '.' }.toDoubleOrNull()?.let { it * 1000 },
-            c.getDouble("lat"), c.getDouble("lon"), t.optString("from"), t.optString("to"),
-            t.optString("roundtrip") == "yes", t.optString("operator"),
-        )
-    }
-
-    /** Randonnées dont le tracé passe à moins de [radiusM] du point. */
-    suspend fun around(lat: Double, lon: Double, radiusM: Int, nameFilter: String? = null): List<Trail> = withContext(Dispatchers.IO) {
-        val nf = nameFilter?.takeIf { it.isNotBlank() }?.let { "[\"name\"~\"${it.replace("\"", "")}\",i]" } ?: ""
-        val q = String.format(
-            Locale.US, "[out:json][timeout:25];relation[\"route\"~\"^(hiking|foot)$\"]%s(around:%d,%.5f,%.5f);out tags center;",
-            nf, radiusM, lat, lon,
-        )
-        val b = Overpass.query(q, 60000)
-            ?: throw IllegalStateException("recherche impossible : ${Http.lastError ?: "réseau ?"}")
-        val list = parse(JSONObject(String(b)).getJSONArray("elements"))
-        list.sortedBy { Geo.dist(lat, lon, it.lat, it.lon) }
-    }
-
-    /** Tracé complet d'une randonnée : morceaux mis bout à bout, puis altitudes ajoutées. */
-    suspend fun track(id: Long): List<TP> = withContext(Dispatchers.IO) {
-        wmtTrack(id)?.let { p -> return@withContext if (p.any { !it.ele.isNaN() }) p else addElevation(p) }
-        val q = "[out:json][timeout:25];relation($id);out geom;"
-        val b = Overpass.query(q, 60000)
-            ?: throw IllegalStateException("tracé indisponible : ${Http.lastError ?: "réseau ?"}")
-        val rel = JSONObject(String(b)).getJSONArray("elements").getJSONObject(0)
-        val members = rel.optJSONArray("members") ?: JSONArray()
-        val pieces = ArrayList<List<TP>>()
-        for (i in 0 until members.length()) {
-            val m = members.getJSONObject(i)
-            if (m.optString("type") != "way") continue
-            val role = m.optString("role")
-            if (role.isNotEmpty() && role !in setOf("main", "forward", "backward", "route")) continue
-            val g = m.optJSONArray("geometry") ?: continue
-            pieces.add((0 until g.length()).map { k -> g.getJSONObject(k).let { TP(it.getDouble("lat"), it.getDouble("lon")) } })
-        }
-        if (pieces.isEmpty()) throw IllegalStateException("ce tracé est découpé en étapes : cherche une étape précise")
-        // on enchaîne les morceaux en retournant ceux qui sont à l'envers
-        val out = ArrayList<TP>(pieces[0])
-        if (pieces.size > 1) {
-            val p0 = pieces[0]; val p1 = pieces[1]
-            val dEnd = minOf(Geo.dist(p0.last(), p1.first()), Geo.dist(p0.last(), p1.last()))
-            val dStart = minOf(Geo.dist(p0.first(), p1.first()), Geo.dist(p0.first(), p1.last()))
-            if (dStart < dEnd) out.reverse()
-        }
-        for (k in 1 until pieces.size) {
-            val p = pieces[k]
-            val last = out.last()
-            val seg = if (Geo.dist(last, p.last()) < Geo.dist(last, p.first())) p.reversed() else p
-            out.addAll(if (Geo.dist(last, seg.first()) < 1) seg.drop(1) else seg)
-        }
-        addElevation(out)
-    }
-
     /** Altitudes Open-Meteo (gratuit, sans clé) sur ~300 points, interpolées entre eux. */
-    private fun addElevation(pts: List<TP>): List<TP> {
-        if (pts.size < 2) return pts
+    fun addElevation(pts: List<TP>): List<TP> {
+        if (pts.size < 2 || pts.count { !it.ele.isNaN() } > pts.size / 2) return pts
         val step = maxOf(1, pts.size / 300)
         val idx = (pts.indices step step).toMutableList().apply { if (last() != pts.lastIndex) add(pts.lastIndex) }
         val ele = HashMap<Int, Double>()
@@ -254,141 +139,387 @@ object Trails {
     }
 }
 
+/** Mémoire de la dernière recherche (24 h) : on retrouve la liste en revenant sur l'écran. */
+private object DiscoverMemory {
+    class Entry(val t: Long, val hikes: List<Trek>, val ideas: List<Trek>)
+    val cache = HashMap<String, Entry>()
+    var center: Triple<Double, Double, String>? = null
+    var radiusKm = 10f
+    fun key(lat: Double, lon: Double, r: Float) = String.format(Locale.US, "%.3f,%.3f,%.0f", lat, lon, r)
+    fun fresh(k: String) = cache[k]?.takeIf { System.currentTimeMillis() - it.t < 24 * 3600_000L }
+}
+
+/** Photos : petite mémoire pour ne pas les retélécharger. */
+private object Photos {
+    val cache = LruCache<String, Bitmap>(60)
+    suspend fun load(url: String): Bitmap? = cache.get(url) ?: withContext(Dispatchers.IO) {
+        val b = HikeFinder.get(url, 15000) ?: return@withContext null
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        var s = 1; while (o.outWidth / s > 800) s *= 2
+        BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = s })?.also { cache.put(url, it) }
+    }
+}
+
+@Composable
+private fun NetImage(url: String, modifier: Modifier) {
+    val bmp by produceState<Bitmap?>(Photos.cache.get(url), url) { value = Photos.load(url) }
+    Box(modifier.background(Moss)) {
+        bmp?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+    }
+}
+
+/** Points de départ sur la carte ; toucher un point ouvre la fiche. */
+private class DeparturesOverlay(val onTap: (Trek) -> Unit) : Overlay() {
+    var items: List<Trek> = emptyList()
+    var origin: GeoPoint? = null
+    var radiusM = 10_000.0
+    private val fills = mapOf(
+        HikeSource.OFFICIAL to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F5D3A.toInt() },
+        HikeSource.OSM to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1C7ED6.toInt() },
+        HikeSource.IDEA to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE8590C.toInt() },
+    )
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f; color = 0xFFFFFFFF.toInt() }
+    private val me = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE0218A.toInt() }
+    private val zone = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 3f; color = 0x88E0218A.toInt()
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(14f, 10f), 0f) }
+    private val pt = android.graphics.Point()
+
+    override fun draw(c: Canvas, mv: MapView, shadow: Boolean) {
+        if (shadow) return
+        val pj = mv.projection
+        origin?.let { o ->
+            pj.toPixels(o, pt)
+            val px = pj.metersToPixels(radiusM.toFloat(), o.latitude, mv.zoomLevelDouble)
+            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), px, zone)
+        }
+        for (h in items) {
+            pj.toPixels(GeoPoint(h.lat, h.lon), pt)
+            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 13f, fills[h.source]!!)
+            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 13f, ring)
+        }
+        origin?.let { o ->
+            pj.toPixels(o, pt)
+            c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 12f, me); c.drawCircle(pt.x.toFloat(), pt.y.toFloat(), 12f, ring)
+        }
+    }
+
+    override fun onSingleTapConfirmed(e: MotionEvent, mv: MapView): Boolean {
+        val pj = mv.projection
+        val hit = items.minByOrNull { h ->
+            pj.toPixels(GeoPoint(h.lat, h.lon), pt)
+            val dx = pt.x - e.x; val dy = pt.y - e.y; dx * dx + dy * dy
+        } ?: return false
+        pj.toPixels(GeoPoint(hit.lat, hit.lon), pt)
+        val dx = pt.x - e.x; val dy = pt.y - e.y
+        if (dx * dx + dy * dy > 48 * 48) return false
+        onTap(hit); return true
+    }
+}
+
+private fun levelOf(h: Trek): Int = when {
+    h.level > 0 -> minOf(h.level, 3)
+    h.length != null -> Effort.level(h.length, h.ascent ?: 0.0, 0).ordinal.coerceAtMost(2) + 1
+    else -> 0
+}
+
+private fun levelLabel(h: Trek): String? = h.difficulty?.takeIf { it.isNotBlank() } ?: when (levelOf(h)) {
+    1 -> "Facile (estimé)"; 2 -> "Moyenne (estimé)"; 3 -> "Difficile (estimé)"; else -> null
+}
+
+private fun ideaIcon(cat: String) = when (cat) {
+    "Sommet", "Colline" -> "⛰️"; "Lac" -> "🏞️"; "Cascade" -> "💦"; "Col" -> "🛤️"; "Château", "Ruines" -> "🏰"
+    "Phare", "Cap" -> "🗼"; "Dolmen", "Menhir" -> "🪨"; "Grotte" -> "🕳️"; "Chapelle" -> "⛪"; "Plage" -> "🏖️"
+    "Gorges", "Canyon", "Vallée" -> "🏜️"; "Forêt" -> "🌲"; "Point de vue" -> "👀"; else -> "📍"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
-    var radius by remember { mutableStateOf(10) }
-    var kind by remember { mutableStateOf("Tous") }
-    var loading by remember { mutableStateOf(false) }
+    var radiusKm by remember { mutableStateOf(DiscoverMemory.radiusKm) }
+    var center by remember { mutableStateOf(DiscoverMemory.center) }
+    var loadingOff by remember { mutableStateOf(false) }
+    var loadingOsm by remember { mutableStateOf(false) }
+    var loadingIdeas by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
-    var results by remember { mutableStateOf<List<Trail>>(emptyList()) }
-    var origin by remember { mutableStateOf<Pair<Double, Double>?>(null) }
-    var selected by remember { mutableStateOf<Trail?>(null) }
+    var hikes by remember { mutableStateOf<List<Trek>>(emptyList()) }
+    var ideas by remember { mutableStateOf<List<Trek>>(emptyList()) }
+    var tab by remember { mutableStateOf(0) }
+    var sort by remember { mutableStateOf(0) }
+    var dur by remember { mutableStateOf(-1) }
+    var dplus by remember { mutableStateOf(-1) }
+    var level by remember { mutableStateOf(0) }
+    var loopOnly by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Trek?>(null) }
+    var mapRef by remember { mutableStateOf<MapView?>(null) }
+    val overlay = remember { DeparturesOverlay { selected = it } }
+    DisposableEffect(Unit) { onDispose { mapRef?.onDetach() } }
 
-    fun search(near: Boolean) {
-        loading = true; status = null
+    fun run(c: Triple<Double, Double, String>, force: Boolean = false) {
+        center = c; DiscoverMemory.center = c; DiscoverMemory.radiusKm = radiusKm
+        val r = radiusKm * 1000.0
+        val k = DiscoverMemory.key(c.first, c.second, radiusKm)
+        val cached = if (force) null else DiscoverMemory.fresh(k)
+        if (cached != null) { hikes = cached.hikes; ideas = cached.ideas; status = null; return }
+        hikes = emptyList(); ideas = emptyList(); status = null
+        loadingOff = true; loadingOsm = true; loadingIdeas = true
         scope.launch {
-            try {
-                val here = Trails.myPosition(ctx)
-                var center: Pair<Double, Double>? = null
-                var nameFilter: String? = null
-                var where = ""
-                if (near || query.isBlank()) {
-                    center = here ?: throw IllegalStateException("position introuvable : active la localisation")
-                    where = "autour de toi"
-                } else {
-                    val place = Trails.geocode(query)
-                    if (place != null) { center = place.first to place.second; where = "autour de ${place.third}" }
-                    else {
-                        // pas un lieu : on cherche ce nom de randonnée autour de toi
-                        center = here ?: throw IllegalStateException("lieu inconnu, et position introuvable")
-                        nameFilter = query; where = "« $query » près de toi"
-                    }
-                }
-                val c = center!!
-                origin = c
-                var list: List<Trail>? = if (nameFilter != null) Trails.wmtSearch(nameFilter) else Trails.wmtAround(c.first, c.second, radius * 1000)
-                if (list == null) {
-                    // Waymarked Trails injoignable : on passe par Overpass (sans les tronçons sans nom)
-                    list = Trails.around(c.first, c.second, if (nameFilter != null) 60_000 else radius * 1000, nameFilter)
-                        .filter { it.name.isNotBlank() || it.ref.isNotBlank() }
-                }
-                results = list
-                status = "${list.size} randonnée(s) $where"
-            } catch (e: Exception) {
-                status = e.message
-            }
-            loading = false
+            var off: List<Trek> = emptyList(); var osm: List<Trek> = emptyList()
+            val a = async(Dispatchers.IO) { runCatching { HikeFinder.official(c.first, c.second, r) }.getOrDefault(emptyList()) }
+            val b = async(Dispatchers.IO) { runCatching { HikeFinder.osm(c.first, c.second, r) }.getOrDefault(emptyList()) }
+            val d = async(Dispatchers.IO) { runCatching { HikeFinder.ideas(c.first, c.second, r) }.getOrDefault(emptyList()) }
+            launch { off = a.await(); hikes = HikeFinder.merge(off, osm, r); loadingOff = false }
+            launch { ideas = d.await(); loadingIdeas = false }
+            osm = b.await(); off = a.await()
+            hikes = HikeFinder.merge(off, osm, r); loadingOsm = false
+            ideas = d.await()
+            if (hikes.isEmpty() && ideas.isEmpty()) status = "Aucun résultat : réseau ? (${HikeFinder.lastError ?: "?"})"
+            else DiscoverMemory.cache[k] = DiscoverMemory.Entry(System.currentTimeMillis(), hikes, ideas)
         }
     }
 
-    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) search(true) }
+    fun searchHere() {
+        scope.launch {
+            status = "Localisation…"
+            val p = Trails.myPosition(ctx)
+            if (p == null) { status = "Position introuvable : active la localisation"; return@launch }
+            run(Triple(p.first, p.second, "ta position"))
+        }
+    }
+
+    fun searchQuery() {
+        val q = query.trim(); if (q.isEmpty()) { searchHere(); return }
+        scope.launch {
+            status = "Recherche de « $q »…"
+            val place = Trails.geocode(q)
+            if (place != null) { run(place, force = false); return@launch }
+            // pas un lieu : c'est peut-être le nom d'un itinéraire (GR 96, Tour du lac…)
+            val c = center ?: Trails.myPosition(ctx)?.let { Triple(it.first, it.second, "ta position") }
+            loadingOsm = true
+            val list = withContext(Dispatchers.IO) { HikeFinder.osmByName(q, c?.first ?: 46.6, c?.second ?: 2.4) }
+            loadingOsm = false
+            hikes = list.sortedBy { it.fromOrigin }; ideas = emptyList(); tab = 0
+            status = if (list.isEmpty()) "Ni lieu ni itinéraire nommé « $q »" else "Itinéraires nommés « $q »"
+        }
+    }
+
+    val perm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) searchHere() else status = "Sans localisation, tape un lieu dans la recherche"
+    }
+    LaunchedEffect(Unit) {
+        val c = center
+        if (c != null) run(c)
+        else if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) searchHere()
+        else perm.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
 
     val sel = selected
     if (sel != null) {
-        TrailDetail(sel, origin, onBack = { selected = null }, onImported = onImported)
+        HikeDetail(sel, center, onBack = { selected = null }, onImported = onImported)
         return
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
+    // ------------------------------------------------ filtres et tri
+    val filtered = hikes.filter { h ->
+        val hh = h.estHours
+        (dur < 0 || hh != null && when (dur) { 0 -> hh < 2; 1 -> hh in 2.0..4.0; 2 -> hh in 4.0..6.0; else -> hh > 6 }) &&
+            (dplus < 0 || h.ascent != null && when (dplus) { 0 -> h.ascent < 500; 1 -> h.ascent in 500.0..1000.0; else -> h.ascent > 1000 }) &&
+            (level == 0 || levelOf(h) == level) &&
+            (!loopOnly || h.loop == true)
+    }.let { l ->
+        when (sort) {
+            1 -> l.sortedBy { it.fromOrigin }
+            2 -> l.sortedBy { it.estHours ?: 99.0 }
+            else -> l
+        }
+    }
+    val dayHikes = filtered.filter { !it.multiDay }
+    val multi = filtered.filter { it.multiDay }
+    val c = center
+    overlay.items = if (tab == 0) dayHikes else ideas
+    overlay.origin = c?.let { GeoPoint(it.first, it.second) }
+    overlay.radiusM = radiusKm * 1000.0
+    val loading = loadingOff || loadingOsm || loadingIdeas
+    LaunchedEffect(dayHikes.size, ideas.size, tab, c) { mapRef?.invalidate() }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
             RoundButton("←") { onBack() }
             Spacer(Modifier.width(10.dp))
-            Column {
-                Text("Trouver une randonnée", style = MaterialTheme.typography.titleLarge)
-                Text("Itinéraires balisés OpenStreetMap · gratuit, sans compte", fontSize = 12.sp, color = Stone)
+            Column(Modifier.weight(1f)) {
+                Text("Randonnées autour", style = MaterialTheme.typography.titleLarge)
+                Text(c?.let { "de ${it.third}" } ?: "Partout en France · gratuit, sans compte", fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            RoundButton("📍") { query = ""; searchHere() }
         }
         OutlinedTextField(
-            value = query, onValueChange = { query = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Lieu ou nom : Aillons, Chartreuse, GR 96…") },
+            value = query, onValueChange = { query = it }, singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            placeholder = { Text("Autre lieu ou nom : Annecy, Vercors, GR 96…") },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { search(false) }),
+            keyboardActions = KeyboardActions(onSearch = { searchQuery() }),
         )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { search(false) }, modifier = Modifier.weight(1f)) { Text("🔍 Chercher") }
-            FilledTonalButton(onClick = {
-                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) search(true)
-                else perm.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-            }, modifier = Modifier.weight(1f)) { Text("📍 Autour de moi") }
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp)) {
+            Text("Rayon ${radiusKm.toInt()} km", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(92.dp))
+            Slider(
+                value = radiusKm, onValueChange = { radiusKm = it.toInt().toFloat() }, valueRange = 5f..50f, steps = 8,
+                onValueChangeFinished = { center?.let { run(it) } }, modifier = Modifier.weight(1f),
+            )
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(5, 10, 20, 40).forEach { r -> FilterChip(selected = radius == r, onClick = { radius = r }, label = { Text("$r km") }) }
-            Spacer(Modifier.width(6.dp))
-            listOf("Tous", "Boucles", "GR", "PR / local").forEach { k -> FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k) }) }
-        }
-        if (loading) Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("Recherche…")
-        }
-        status?.let { Text(it, fontSize = 13.sp, color = Stone, modifier = Modifier.padding(vertical = 4.dp)) }
-        val shown = results.filter {
-            when (kind) {
-                "Boucles" -> it.roundtrip || (it.from.isNotBlank() && it.from == it.to)
-                "GR" -> it.kind.startsWith("GR")
-                "PR / local" -> it.kind == "PR / local" || it.kind == "Balisé"
-                else -> true
+        Box(Modifier.fillMaxWidth().height(190.dp)) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { cx ->
+                    MapView(cx).apply {
+                        setTileSource(Layer.IGN.osmdroidSource())
+                        setMultiTouchControls(true)
+                        zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+                        isTilesScaledToDpi = true
+                        controller.setZoom(11.0)
+                        controller.setCenter(GeoPoint(c?.first ?: 46.6, c?.second ?: 2.4))
+                        overlays.add(overlay)
+                        mapRef = this
+                    }
+                },
+                update = { mv -> mv.invalidate() },
+            )
+            if (loading) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 3.dp) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp))
+                    Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers balisés…"; else -> "Idées…" }, fontSize = 12.sp)
+                }
             }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-            items(shown, key = { it.id }) { t ->
-                Card(
-                    onClick = { selected = t }, modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color.White),
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            StatChip("🥾", t.kind + if (t.ref.isNotBlank() && t.ref != t.title) " ${t.ref}" else "")
-                            t.distanceTag?.let { StatChip("↔", Geo.fmtKm(it)) }
-                            if (t.roundtrip) StatChip("⟲", "boucle")
-                            if (!t.lat.isNaN()) origin?.let { o -> StatChip("📍", "à " + Geo.fmtKm(Geo.dist(o.first, o.second, t.lat, t.lon))) }
-                        }
-                        if (t.from.isNotBlank() && t.to.isNotBlank() && t.name.isNotBlank())
-                            Text(if (t.from == t.to) "Boucle depuis ${t.from}" else "${t.from} → ${t.to}", fontSize = 12.sp, color = Stone)
-                    }
+        LaunchedEffect(c, radiusKm, mapRef) {
+            val mv = mapRef ?: return@LaunchedEffect
+            val cc = c ?: return@LaunchedEffect
+            val dLat = radiusKm * 1000 / 111320.0; val dLon = dLat / Math.cos(Math.toRadians(cc.first))
+            mv.post { mv.zoomToBoundingBox(BoundingBox(cc.first + dLat, cc.second + dLon, cc.first - dLat, cc.second - dLon), false, 20) }
+        }
+        TabRow(selectedTabIndex = tab) {
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Randonnées (${dayHikes.size})") })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Idées (${ideas.size})") })
+        }
+        status?.let { Text(it, fontSize = 13.sp, color = Stone, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) }
+        if (tab == 0) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Pertinence", "Proximité", "Durée").forEachIndexed { i, s -> FilterChip(selected = sort == i, onClick = { sort = i }, label = { Text(s) }) }
+                FilterChip(selected = loopOnly, onClick = { loopOnly = !loopOnly }, label = { Text("⟲ Boucles") })
+                FilterChip(selected = showFilters || dur >= 0 || dplus >= 0 || level > 0, onClick = { showFilters = !showFilters }, label = { Text("Filtres") })
+            }
+            if (showFilters) Column(Modifier.padding(horizontal = 14.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("⏱", fontSize = 13.sp)
+                    listOf("< 2 h", "2–4 h", "4–6 h", "> 6 h").forEachIndexed { i, s -> FilterChip(selected = dur == i, onClick = { dur = if (dur == i) -1 else i }, label = { Text(s) }) }
                 }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("↗", fontSize = 13.sp)
+                    listOf("< 500 m", "500–1000 m", "> 1000 m").forEachIndexed { i, s -> FilterChip(selected = dplus == i, onClick = { dplus = if (dplus == i) -1 else i }, label = { Text(s) }) }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("💪", fontSize = 13.sp)
+                    listOf("Facile", "Moyenne", "Difficile").forEachIndexed { i, s -> FilterChip(selected = level == i + 1, onClick = { level = if (level == i + 1) 0 else i + 1 }, label = { Text(s) }) }
+                }
+                if (dplus >= 0) Text("Le D+ n'est connu que pour une partie des sentiers OSM.", fontSize = 11.sp, color = Stone)
+            }
+        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(14.dp, 6.dp, 14.dp, 24.dp)) {
+            if (tab == 0) {
+                items(dayHikes, key = { it.key }) { h -> HikeCard(h) { selected = h } }
+                if (multi.isNotEmpty()) {
+                    item { Text("Itinérance sur plusieurs jours", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp)) }
+                    items(multi, key = { it.key }) { h -> HikeCard(h) { selected = h } }
+                }
+                if (!loading && hikes.isNotEmpty() && filtered.isEmpty()) item { Text("Aucune rando ne correspond aux filtres.", color = Stone) }
+                if (!loading && c != null && hikes.isEmpty() && status == null)
+                    item { Text("Aucune rando balisée trouvée ici : élargis le rayon ou regarde les Idées.", color = Stone) }
+                item { Text("Sources : portails Geotrek des parcs et départements · © contributeurs OpenStreetMap (Waymarked Trails)", fontSize = 10.sp, color = Stone) }
+            } else {
+                items(ideas, key = { it.key }) { h -> IdeaCard(h) { selected = h } }
+                item { Text("Buts de balade issus de Wikidata. Le tracé est calculé sur les sentiers depuis ta position, puis modifiable.", fontSize = 11.sp, color = Stone) }
             }
         }
     }
 }
 
 @Composable
-fun TrailDetail(t: Trail, origin: Pair<Double, Double>?, onBack: () -> Unit, onImported: (Route) -> Unit) {
+private fun HikeCard(h: Trek, onClick: () -> Unit) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        Row(Modifier.padding(10.dp)) {
+            h.photo?.let { NetImage(it, Modifier.size(72.dp).clip(RoundedCornerShape(12.dp))); Spacer(Modifier.width(10.dp)) }
+            Column(Modifier.weight(1f)) {
+                Text(h.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    (if (h.source == HikeSource.OFFICIAL) "★ " else "") + h.provider +
+                        (h.departure.takeIf { it.isNotBlank() && it != "Boucle" }?.let { " · $it" } ?: ""),
+                    fontSize = 11.sp, color = if (h.source == HikeSource.OFFICIAL) Forest else Stone, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    StatChip("📍", Geo.fmtKm(h.fromOrigin))
+                    h.length?.let { StatChip("↔", Geo.fmtKm(it)) }
+                    h.ascent?.let { StatChip("↗", "${it.toInt()} m", tint = UpColor.copy(alpha = 0.12f)) }
+                    h.estHours?.let { StatChip("⏱", Effort.fmt(it)) }
+                    if (h.loop == true) StatChip("⟲", "boucle")
+                }
+                levelLabel(h)?.let { Text(it, fontSize = 11.sp, color = Stone, modifier = Modifier.padding(top = 2.dp)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdeaCard(h: Trek, onClick: () -> Unit) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (h.photo != null) NetImage(h.photo, Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)))
+            else Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(Moss), contentAlignment = Alignment.Center) { Text(ideaIcon(h.category), fontSize = 24.sp) }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(h.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(ideaIcon(h.category) + " " + h.category, h.elevation?.let { "${it.toInt()} m" }, "à " + Geo.fmtKm(h.fromOrigin),
+                    if (h.fame >= 5) "★ très connu" else if (h.fame >= 2) "connu" else null).joinToString(" · "), fontSize = 12.sp, color = Stone)
+            }
+        }
+    }
+}
+
+@Composable
+fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> Unit, onImported: (Route) -> Unit) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var pts by remember { mutableStateOf<List<TP>?>(null) }
+    var plan by remember { mutableStateOf<Route?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val ov = remember { RouteOverlay() }
     DisposableEffect(Unit) { onDispose { mapRef?.onDetach() } }
-    var details by remember { mutableStateOf<Trails.Details?>(null) }
-    LaunchedEffect(t.id) {
-        details = Trails.wmtDetails(t.id)
-        try { pts = Trails.track(t.id) } catch (e: Exception) { error = e.message }
+    LaunchedEffect(h.key) {
+        try {
+            pts = withContext(Dispatchers.IO) {
+                when (h.source) {
+                    HikeSource.OSM -> Trails.addElevation(h.track ?: HikeFinder.osmDetails(h.ref.toLong(), h.lat, h.lon)?.track
+                        ?: throw IllegalStateException("tracé indisponible (${HikeFinder.lastError ?: "réseau ?"})"))
+                    HikeSource.OFFICIAL -> HikeFinder.officialTrack(h.ref)?.let { Trails.addElevation(it) }
+                        ?: throw IllegalStateException("tracé indisponible (${HikeFinder.lastError ?: "réseau ?"})")
+                    HikeSource.IDEA -> {
+                        val start = origin?.let { TP(it.first, it.second) } ?: throw IllegalStateException("position inconnue")
+                        val goal = TP(h.lat, h.lon)
+                        val go = Router.route(start, goal)
+                        val back = go.points.reversed()
+                        plan = Route(
+                            name = h.name, waypoints = listOf(start, goal, start),
+                            segments = listOf(go.points, back), segInfo = listOf(go.info, go.info),
+                        )
+                        go.points + back.drop(1)
+                    }
+                }
+            }
+        } catch (e: Exception) { error = e.message }
     }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -400,8 +531,8 @@ fun TrailDetail(t: Trail, origin: Pair<Double, Double>?, onBack: () -> Unit, onI
                         setMultiTouchControls(true)
                         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                         isTilesScaledToDpi = true
-                        controller.setZoom(13.0)
-                        controller.setCenter(org.osmdroid.util.GeoPoint(t.lat, t.lon))
+                        controller.setZoom(14.0)
+                        controller.setCenter(GeoPoint(h.lat, h.lon))
                         overlays.add(ov)
                         mapRef = this
                     }
@@ -418,41 +549,59 @@ fun TrailDetail(t: Trail, origin: Pair<Double, Double>?, onBack: () -> Unit, onI
             Row(Modifier.statusBarsPadding().padding(10.dp)) { RoundButton("←") { onBack() } }
             if (pts == null && error == null) Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(16.dp), color = Color.White, shadowElevation = 4.dp) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp); Spacer(Modifier.width(10.dp)); Text("Chargement du tracé…")
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp); Spacer(Modifier.width(10.dp))
+                    Text(if (h.source == HikeSource.IDEA) "Calcul du chemin…" else "Chargement du tracé…")
                 }
             }
         }
         Surface(shadowElevation = 12.dp, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp)) {
-                Text(t.title, style = MaterialTheme.typography.titleMedium)
-                Text(listOf(t.kind, t.ref, t.operator).filter { it.isNotBlank() }.distinct().joinToString(" · "), fontSize = 12.sp, color = Stone)
-                error?.let { Text(it, color = Color(0xFFC92A2A)) }
-                details?.description?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+            Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (h.photo != null) { NetImage(h.photo, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))); Spacer(Modifier.width(10.dp)) }
+                    Column(Modifier.weight(1f)) {
+                        Text(h.name, style = MaterialTheme.typography.titleMedium)
+                        Text(listOfNotNull(
+                            if (h.source == HikeSource.IDEA) "${ideaIcon(h.category)} ${h.category}" + (h.elevation?.let { " · ${it.toInt()} m" } ?: "") else null,
+                            h.provider, levelLabel(h).takeIf { h.source != HikeSource.IDEA },
+                        ).joinToString(" · "), fontSize = 12.sp, color = Stone)
+                    }
                 }
+                if (h.departure.isNotBlank() && h.departure != "Boucle") Text("🅿️ Départ : ${h.departure}", fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                error?.let { Text(it, color = Color(0xFFC92A2A)) }
+                if (h.teaser.isNotBlank()) Text(h.teaser, fontSize = 13.sp, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                 val p = pts
                 if (p != null) {
                     val d = Geo.length(p); val (up, down) = Geo.climb(p)
                     Spacer(Modifier.height(8.dp))
-                    StatsRow(d, up, down, Effort.hours(d, up, down), Effort.level(d, up, 0), 0)
+                    StatsRow(d, up, down, h.hours ?: Effort.hours(d, up, down), Effort.level(d, up, 0), 0)
                     ElevationProfile(p)
                     origin?.let { o ->
-                        val start = Geo.dist(o.first, o.second, p.first().lat, p.first().lon)
-                        Text("Départ à ${Geo.fmtKm(start)} du point de recherche", fontSize = 12.sp, color = Stone)
+                        val s = Geo.dist(o.first, o.second, p.first().lat, p.first().lon)
+                        Text(if (h.source == HikeSource.IDEA) "Aller-retour depuis ${o.third} : déplace le départ dans le planificateur si besoin."
+                            else "Départ à ${Geo.fmtKm(minOf(s, h.fromOrigin))} de ${o.third}", fontSize = 12.sp, color = Stone)
                     }
-                    if (d > 80_000) Text("Itinéraire très long : pense à n'importer qu'une étape.", fontSize = 12.sp, color = Color(0xFFE8590C))
+                    if (d > 45_000) Text("Itinéraire de plusieurs jours : pense à n'importer qu'une étape.", fontSize = 12.sp, color = Color(0xFFE8590C))
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f)) { Text("Retour") }
                         Button(onClick = {
-                            val r = Route(name = t.title, importedTrack = p)
+                            val r = plan ?: Route(name = h.name, importedTrack = p)
                             RouteStore(ctx).save(r)
-                            Toast.makeText(ctx, "Importé dans tes itinéraires", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(ctx, "Ajouté à tes itinéraires", Toast.LENGTH_SHORT).show()
                             onImported(r)
-                        }, modifier = Modifier.weight(1f)) { Text("Importer", fontWeight = FontWeight.Bold) }
+                        }, modifier = Modifier.weight(1f)) { Text(if (h.source == HikeSource.IDEA) "Planifier" else "Importer", fontWeight = FontWeight.Bold) }
                     }
-                    Text("Données © contributeurs OpenStreetMap", fontSize = 10.sp, color = Stone, modifier = Modifier.padding(top = 6.dp))
                 }
+                h.webUrl?.let { u ->
+                    TextButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }) {
+                        Text(if (u.endsWith(".pdf")) "📄 Fiche officielle (PDF)" else "🔗 Plus d'infos")
+                    }
+                }
+                Text(when (h.source) {
+                    HikeSource.OFFICIAL -> "Données : ${h.provider} (Geotrek)"
+                    HikeSource.OSM -> "Données © contributeurs OpenStreetMap · Waymarked Trails"
+                    HikeSource.IDEA -> "But : Wikidata · chemin : BRouter / OpenStreetMap"
+                }, fontSize = 10.sp, color = Stone, modifier = Modifier.padding(top = 4.dp))
             }
         }
     }
