@@ -18,6 +18,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,6 +110,54 @@ object Trails {
         if (a.length() == 0) return@withContext null
         val o = a.getJSONObject(0)
         Triple(o.getString("lat").toDouble(), o.getString("lon").toDouble(), o.optString("display_name").substringBefore(","))
+    }
+
+    /** Un lieu proposé quand plusieurs communes portent le même nom. */
+    data class Place(val lat: Double, val lon: Double, val name: String, val detail: String)
+
+    private fun deptOf(addr: JSONObject): String {
+        val pc = addr.optString("postcode")
+        val code = when {
+            pc.length >= 3 && (pc.startsWith("97") || pc.startsWith("98")) -> pc.take(3)
+            pc.startsWith("20") && pc.length == 5 -> if (pc.take(3).toInt() < 202) "2A" else "2B"
+            pc.length >= 2 -> pc.take(2)
+            else -> ""
+        }
+        val name = addr.optString("county").ifBlank { addr.optString("state_district") }.ifBlank { addr.optString("state") }
+        return listOf(name, code.takeIf { it.isNotBlank() }?.let { "($it)" }).filterNotNull().filter { it.isNotBlank() }.joinToString(" ")
+    }
+
+    /** Tous les lieux de ce nom en France (communes homonymes, sommets…), avec leur département. */
+    suspend fun geocodeAll(q: String): List<Place> = withContext(Dispatchers.IO) {
+        val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=10&countrycodes=fr&accept-language=fr&q=" + URLEncoder.encode(q, "UTF-8")
+        val b = Http.getBytes(url, 15000) ?: return@withContext emptyList()
+        val a = runCatching { JSONArray(String(b)) }.getOrNull() ?: return@withContext emptyList()
+        val out = ArrayList<Place>()
+        for (i in 0 until a.length()) {
+            val o = a.getJSONObject(i)
+            val addr = o.optJSONObject("address") ?: JSONObject()
+            val lat = o.getString("lat").toDouble(); val lon = o.getString("lon").toDouble()
+            val name = o.optString("name").ifBlank { o.optString("display_name").substringBefore(",") }
+            val kind = when (o.optString("addresstype").ifBlank { o.optString("type") }) {
+                "village", "town", "city", "municipality", "hamlet", "suburb" -> ""
+                "peak" -> "sommet · "; "lake", "water" -> "lac · "; "county" -> "département · "; "region", "state" -> "région · "
+                else -> ""
+            }
+            val detail = kind + deptOf(addr)
+            // la même commune revient souvent deux fois (limite + centre) : on garde la première
+            if (out.any { it.name.equals(name, true) && it.detail == detail && Geo.dist(it.lat, it.lon, lat, lon) < 8000 }) continue
+            out.add(Place(lat, lon, name, detail))
+        }
+        out
+    }
+
+    /** Nom du lieu sous un point (pour « Chercher ici »). */
+    suspend fun reverse(lat: Double, lon: Double): String? = withContext(Dispatchers.IO) {
+        val url = String.format(Locale.US, "https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=fr&lat=%.5f&lon=%.5f", lat, lon)
+        val b = Http.getBytes(url, 10000) ?: return@withContext null
+        val o = runCatching { JSONObject(String(b)) }.getOrNull() ?: return@withContext null
+        val a = o.optJSONObject("address") ?: return@withContext null
+        listOf("village", "town", "city", "municipality", "hamlet", "suburb").firstNotNullOfOrNull { k -> a.optString(k).takeIf { it.isNotBlank() } }
     }
 
     /** Altitudes Open-Meteo (gratuit, sans clé) sur ~300 points, interpolées entre eux. */
@@ -297,8 +346,12 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val overlay = remember { DeparturesOverlay { selected = it } }
     var showMap by remember { mutableStateOf(true) }
+    var choices by remember { mutableStateOf<List<Trails.Place>?>(null) }
+    var moved by remember { mutableStateOf<GeoPoint?>(null) }       // centre de la carte après un glissement
+    var touched by remember { mutableStateOf(false) }
 
     fun run(c: Triple<Double, Double, String>, force: Boolean = false) {
+        moved = null; touched = false; choices = null
         center = c; DiscoverMemory.center = c; DiscoverMemory.radiusKm = radiusKm
         val r = radiusKm * 1000.0
         val k = DiscoverMemory.key(c.first, c.second, radiusKm)
@@ -330,12 +383,30 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
         }
     }
 
+    fun searchAt(lat: Double, lon: Double) {
+        scope.launch {
+            moved = null
+            status = "Recherche à cet endroit…"
+            val name = Trails.reverse(lat, lon)
+            status = null
+            run(Triple(lat, lon, name ?: "la zone choisie"))
+        }
+    }
+
     fun searchQuery() {
         val q = query.trim(); if (q.isEmpty()) { searchHere(); return }
         scope.launch {
             status = "Recherche de « $q »…"
-            val place = Trails.geocode(q)
-            if (place != null) { run(place, force = false); return@launch }
+            choices = null
+            val places = Trails.geocodeAll(q)
+            if (places.size == 1) { status = null; val p = places[0]; run(Triple(p.lat, p.lon, p.name + if (p.detail.isNotBlank()) " · " + p.detail.substringAfterLast(" ") else "")); return@launch }
+            if (places.size > 1) {
+                // homonymes : la personne choisit ; les plus proches d'abord
+                val ref = center ?: Trails.myPosition(ctx)?.let { Triple(it.first, it.second, "") }
+                choices = if (ref == null) places else places.sortedBy { Geo.dist(ref.first, ref.second, it.lat, it.lon) }
+                status = "Plusieurs lieux « $q » : lequel ?"
+                return@launch
+            }
             // pas un lieu : c'est peut-être le nom d'un itinéraire (GR 96, Tour du lac…)
             val c = center ?: Trails.myPosition(ctx)?.let { Triple(it.first, it.second, "ta position") }
             loadingOsm = true
@@ -424,6 +495,25 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
                         controller.setZoom(if (c != null) 11.0 else 5.5)
                         controller.setCenter(GeoPoint(c?.first ?: 46.6, c?.second ?: 2.4))
                         overlays.add(overlay)
+                        // appui long : nouvelle recherche centrée sur ce point
+                        overlays.add(0, org.osmdroid.views.overlay.MapEventsOverlay(object : org.osmdroid.events.MapEventsReceiver {
+                            override fun singleTapConfirmedHelper(p: GeoPoint?) = false
+                            override fun longPressHelper(p: GeoPoint?): Boolean { p?.let { searchAt(it.latitude, it.longitude) }; return p != null }
+                        }))
+                        // glisser la carte fait apparaître « Chercher ici »
+                        setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_MOVE) touched = true; false }
+                        addMapListener(object : org.osmdroid.events.MapListener {
+                            override fun onScroll(event: org.osmdroid.events.ScrollEvent?): Boolean {
+                                val cc = center
+                                if (touched && cc != null) {
+                                    val m = mapCenter
+                                    val d = Geo.dist(cc.first, cc.second, m.latitude, m.longitude)
+                                    moved = if (d > maxOf(800.0, radiusKm * 150.0)) GeoPoint(m.latitude, m.longitude) else null
+                                }
+                                return false
+                            }
+                            override fun onZoom(event: org.osmdroid.events.ZoomEvent?) = false
+                        })
                         mapRef = this
                     }
                 },
@@ -436,6 +526,17 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
                     Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers balisés…"; else -> "Idées…" }, fontSize = 12.sp, maxLines = 1)
                 }
             }
+            moved?.let { m ->
+                Button(
+                    onClick = { searchAt(m.latitude, m.longitude) },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                ) { Text("🔎 Chercher ici", fontWeight = FontWeight.Bold, maxLines = 1) }
+            }
+            if (moved == null && !loading) Text(
+                "Glisse la carte ou appui long pour chercher ailleurs", fontSize = 10.sp, color = Color.White, maxLines = 1,
+                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+            )
         }
         LaunchedEffect(c, radiusKm, mapRef) {
             val mv = mapRef ?: return@LaunchedEffect
@@ -448,6 +549,24 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
             Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Idées (${ideas.size})", maxLines = 1) })
         }
         status?.let { Text(it, fontSize = 13.sp, color = Stone, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) }
+        choices?.let { list ->
+            val ref = center
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).heightIn(max = 320.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(4.dp)) {
+                LazyColumn {
+                    items(list) { p ->
+                        Row(Modifier.fillMaxWidth().clickable { status = null; run(Triple(p.lat, p.lon, p.name + if (p.detail.isNotBlank()) " · " + p.detail.substringAfterLast(" ") else "")) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (p.detail.isNotBlank()) Text(p.detail, fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            ref?.let { r -> Text("à " + Geo.fmtKm(Geo.dist(r.first, r.second, p.lat, p.lon)), fontSize = 12.sp, color = Stone, maxLines = 1) }
+                        }
+                    }
+                    item { TextButton(onClick = { choices = null; status = null }, modifier = Modifier.fillMaxWidth()) { Text("Annuler") } }
+                }
+            }
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(selected = showMap, onClick = { showMap = !showMap }, label = { Text(if (showMap) "🗺 Masquer la carte" else "🗺 Carte") })
             if (tab == 0) {

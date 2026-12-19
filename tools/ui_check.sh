@@ -65,6 +65,14 @@ adb shell input swipe 540 900 250 500 600; sleep 3; shot 12c_planif_carte_glisse
 adb shell input keyevent KEYCODE_BACK; sleep 3
 adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 48.073 --ed lon 6.878 --es label "Gérardmer"
 sleep 30; shot 13_gerardmer
+# ---- homonymes + déplacer la zone
+tap_text "Autre lieu"; sleep 1; adb shell input text "Sainte-Reine"; sleep 1; adb shell input keyevent 66; sleep 6
+adb shell input keyevent KEYCODE_BACK; sleep 1; shot 14_homonymes
+tap_text "Savoie"; sleep 30; shot 15_sainte_reine_savoie
+adb shell input swipe 700 900 300 700 700; sleep 3; shot 16_carte_deplacee
+tap_text "Chercher ici"; sleep 30; shot 17_chercher_ici
+adb shell input swipe 540 850 541 851 1500; sleep 30; shot 18_appui_long
+
 # ---- écran Partage : saisie, enregistrement automatique, SMS de test
 adb shell am force-stop fr.cedric.rando; sleep 2
 adb shell am start -n fr.cedric.rando/.MainActivity; sleep 6
