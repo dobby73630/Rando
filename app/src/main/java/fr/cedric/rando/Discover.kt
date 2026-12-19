@@ -399,7 +399,7 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
             status = "Recherche de « $q »…"
             choices = null
             val places = Trails.geocodeAll(q)
-            if (places.size == 1) { status = null; val p = places[0]; run(Triple(p.lat, p.lon, p.name + if (p.detail.isNotBlank()) " · " + p.detail.substringAfterLast(" ") else "")); return@launch }
+            if (places.size == 1) { status = null; val p = places[0]; run(Triple(p.lat, p.lon, p.name + if (p.detail.endsWith(")")) " " + p.detail.substringAfterLast(" ") else "")); return@launch }
             if (places.size > 1) {
                 // homonymes : la personne choisit ; les plus proches d'abord
                 val ref = center ?: Trails.myPosition(ctx)?.let { Triple(it.first, it.second, "") }
@@ -554,7 +554,7 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).heightIn(max = 320.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(4.dp)) {
                 LazyColumn {
                     items(list) { p ->
-                        Row(Modifier.fillMaxWidth().clickable { status = null; run(Triple(p.lat, p.lon, p.name + if (p.detail.isNotBlank()) " · " + p.detail.substringAfterLast(" ") else "")) }
+                        Row(Modifier.fillMaxWidth().clickable { status = null; run(Triple(p.lat, p.lon, p.name + if (p.detail.endsWith(")")) " " + p.detail.substringAfterLast(" ") else "")) }
                             .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
