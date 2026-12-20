@@ -192,14 +192,20 @@ object Trails {
     suspend fun myPosition(ctx: Context): Pair<Double, Double>? {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
         val c = LocationServices.getFusedLocationProviderClient(ctx)
-        val l = runCatching { c.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null).await() }.getOrNull()
-            ?: runCatching { c.lastLocation.await() }.getOrNull()
+        // dernière position connue si elle est récente (instantané), sinon une nouvelle mesure (10 s maxi)
+        val last = runCatching { c.lastLocation.await() }.getOrNull()
+        if (last != null && System.currentTimeMillis() - last.time < 15 * 60_000L) return last.latitude to last.longitude
+        val l = kotlinx.coroutines.withTimeoutOrNull(10_000) {
+            runCatching { c.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null).await() }.getOrNull()
+        } ?: last
         return l?.let { it.latitude to it.longitude }
     }
 }
 
 /** Ouvre la recherche sur un point donné (lien direct, tests automatiques). */
-fun presetDiscoverCenter(lat: Double, lon: Double, label: String) { DiscoverMemory.center = Triple(lat, lon, label) }
+fun presetDiscoverCenter(lat: Double, lon: Double, label: String) {
+    DiscoverMemory.center = Triple(lat, lon, label); DiscoverMemory.preset.value++
+}
 
 /** Cadre la carte sur une zone, une fois qu'elle a sa taille réelle (sinon osmdroid cadre sur toute la France). */
 fun MapView.fitTo(b: BoundingBox, border: Int = 24, topInset: Int = 0, bottomInset: Int = 0) {
@@ -244,6 +250,10 @@ private object DiscoverMemory {
     var center: Triple<Double, Double, String>? = null
     var radiusKm = 10f
     var sheetLevel = 1
+    /** Dernière vue de la carte (pour la retrouver en revenant d'une fiche). */
+    var lastView: Pair<GeoPoint, Double>? = null
+    /** Incrémenté quand un lien direct impose un nouveau lieu. */
+    val preset = mutableStateOf(0)
     fun key(lat: Double, lon: Double, r: Float) = String.format(Locale.US, "%.3f,%.3f,%.0f", lat, lon, r)
     fun fresh(k: String) = cache[k]?.takeIf { System.currentTimeMillis() - it.t < 24 * 3600_000L }
 }
@@ -440,6 +450,9 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
         else perm.launch(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
+    val presetV = DiscoverMemory.preset.value
+    LaunchedEffect(presetV) { if (presetV > 0) DiscoverMemory.center?.let { if (it != center) { selected = null; run(it) } } }
+
     val sel = selected
     if (sel != null) {
         HikeDetail(sel, center, onBack = { selected = null }, onImported = onImported, insets = !embedded)
@@ -491,8 +504,9 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
                     zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                     isTilesScaledToDpi = true
                     isHorizontalMapRepetitionEnabled = false; isVerticalMapRepetitionEnabled = false
-                    controller.setZoom(if (c != null) 11.0 else 5.5)
-                    controller.setCenter(GeoPoint(c?.first ?: 46.6, c?.second ?: 2.4))
+                    val lv = DiscoverMemory.lastView
+                    if (moved != null && lv != null) { controller.setZoom(lv.second); controller.setCenter(lv.first) }
+                    else { controller.setZoom(if (c != null) 11.0 else 5.5); controller.setCenter(GeoPoint(c?.first ?: 46.6, c?.second ?: 2.4)) }
                     overlays.add(overlay)
                     // appui long : nouvelle recherche centrée sur ce point
                     overlays.add(0, org.osmdroid.views.overlay.MapEventsOverlay(object : org.osmdroid.events.MapEventsReceiver {
@@ -509,9 +523,13 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
                                 val d = Geo.dist(cc.first, cc.second, m.latitude, m.longitude)
                                 moved = if (d > maxOf(800.0, radiusKm * 150.0)) m else null
                             }
+                            DiscoverMemory.lastView = GeoPoint(mapCenter.latitude, mapCenter.longitude) to zoomLevelDouble
                             return false
                         }
-                        override fun onZoom(event: org.osmdroid.events.ZoomEvent?) = false
+                        override fun onZoom(event: org.osmdroid.events.ZoomEvent?): Boolean {
+                            DiscoverMemory.lastView = GeoPoint(mapCenter.latitude, mapCenter.longitude) to zoomLevelDouble
+                            return false
+                        }
                     })
                     mapRef = this
                 }
@@ -525,6 +543,28 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
             if (topPx == 0 || moved != null) return@LaunchedEffect
             val dLat = radiusKm * 1000 / 111320.0; val dLon = dLat / Math.cos(Math.toRadians(cc.first))
             mv.fitTo(BoundingBox(cc.first + dLat, cc.second + dLon, cc.first - dLat, cc.second - dLon), 16, topPx, bottomPx)
+        }
+
+        // ---------------------------------------------------------------- boutons posés au-dessus du panneau
+        // masqués quand la liste est agrandie (sinon ils passeraient sur la recherche) ou pendant un choix de lieu
+        if (sheetLevel != 2 && dragPx == null && choices == null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = sheetH + 8.dp, start = 10.dp, end = 10.dp)) {
+            moved?.let { m ->
+                Button(
+                    onClick = { searchAt(m.latitude, m.longitude) },
+                    modifier = Modifier.align(Alignment.Center),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                ) { Text("🔎 Chercher ici", fontWeight = FontWeight.Bold, maxLines = 1) }
+            }
+            if (loading) Surface(Modifier.align(Alignment.CenterEnd), shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 3.dp) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp))
+                    Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers…"; else -> "Idées…" }, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+            if (moved == null && !loading && c != null) Text(
+                "Glisse la carte ou appui long pour chercher ailleurs", fontSize = 10.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.CenterStart).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+            )
         }
 
         // ---------------------------------------------------------------- recherche (en haut)
@@ -575,27 +615,6 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
                     }
                 }
             }
-        }
-
-        // ---------------------------------------------------------------- boutons posés au-dessus du panneau
-        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = sheetH + 8.dp, start = 10.dp, end = 10.dp)) {
-            moved?.let { m ->
-                Button(
-                    onClick = { searchAt(m.latitude, m.longitude) },
-                    modifier = Modifier.align(Alignment.Center),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                ) { Text("🔎 Chercher ici", fontWeight = FontWeight.Bold, maxLines = 1) }
-            }
-            if (loading) Surface(Modifier.align(Alignment.CenterEnd), shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 3.dp) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp))
-                    Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers…"; else -> "Idées…" }, fontSize = 12.sp, maxLines = 1)
-                }
-            }
-            if (moved == null && !loading && c != null) Text(
-                "Glisse la carte ou appui long pour chercher ailleurs", fontSize = 10.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.CenterStart).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
-            )
         }
 
         // ---------------------------------------------------------------- panneau des résultats (3 hauteurs)
