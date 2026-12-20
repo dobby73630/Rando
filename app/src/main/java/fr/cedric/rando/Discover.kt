@@ -377,7 +377,7 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
     var touched by remember { mutableStateOf(false) }
 
     fun run(c: Triple<Double, Double, String>, force: Boolean = false) {
-        moved = null; touched = false; choices = null
+        moved = null; touched = false; choices = null; query = ""
         center = c; DiscoverMemory.center = c; DiscoverMemory.radiusKm = radiusKm
         val r = radiusKm * 1000.0
         val k = DiscoverMemory.key(c.first, c.second, radiusKm)
@@ -843,7 +843,14 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                     if (p != null) {
                         val d = Geo.length(p); val (up, down) = Geo.climb(p)
                         Spacer(Modifier.height(8.dp))
-                        StatsRow(d, up, down, h.hours ?: Effort.hours(d, up, down), Effort.level(d, up, 0), 0)
+                        // pour Camptocamp, la cotation T1-T4 fait foi : pas de niveau estimé qui la contredirait
+                        StatsRow(d, up, down, h.hours ?: Effort.hours(d, up, down), if (h.source == HikeSource.C2C) null else Effort.level(d, up, 0), 0)
+                        val ref = h.ascent
+                        if (computed && ref != null && kotlin.math.abs(up - ref) > 0.35 * ref) Text(
+                            "⚠️ Le chemin calculé (D+ ${up.toInt()} m) ne correspond pas à la fiche Camptocamp (D+ ${ref.toInt()} m) : " +
+                                "la fin de l'itinéraire est sans doute hors sentier. Fie-toi à la fiche Camptocamp et complète le tracé dans le planificateur.",
+                            fontSize = 12.sp, color = Color(0xFFC92A2A), modifier = Modifier.padding(top = 4.dp),
+                        )
                         ElevationProfile(p)
                         origin?.let { o ->
                             val st = Geo.dist(o.first, o.second, p.first().lat, p.first().lon)

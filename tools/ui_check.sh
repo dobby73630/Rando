@@ -31,6 +31,18 @@ for m in re.finditer(r'<node [^>]*?content-desc="([^"]*)"[^>]*?bounds="\[(\d+),(
         a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
 PY
 }
+tap_exact() {  # touche l'élément dont le texte est exactement $1
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
+  xy=$(python3 - "$1" <<'PY'
+import re,sys
+x=open('/tmp/ui.xml',encoding='utf-8').read()
+for m in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',x):
+    if m.group(1).strip()==sys.argv[1]:
+        a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
+PY
+)
+  echo "tap exact '$1' -> $xy"; [ -n "$xy" ] && adb shell input tap $xy
+}
 tap_text() {   # touche le 1er élément dont le texte contient $1
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
   xy=$(python3 - "$1" <<'PY'
@@ -90,10 +102,15 @@ adb shell input swipe 540 850 541 851 1500; sleep 30; shot 18_appui_long
 # ---- lacs de Forclaz (Camptocamp) : liste, filtre Lacs, fiche avec tracé calculé
 adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 45.6578 --ed lon 6.7039 --es label "Lacs de Forclaz"
 sleep 40; shot 26_forclaz
-tap_text "Lacs"; sleep 2; shot 27_forclaz_filtre_lacs
+pos=$(pos_text "Pertinence"); y=${pos#* }
+[ -n "$pos" ] && adb shell input swipe 1000 $y 300 $y 300; sleep 2
+tap_exact "💧 Lacs"; sleep 2; shot 27_forclaz_filtre_lacs
 tap_text "Forclaz (les 5"; sleep 25; shot 28_forclaz_fiche
+adb shell input swipe 540 1900 540 1400 400; sleep 2; shot 28b_forclaz_fiche_bas
 adb shell input keyevent KEYCODE_BACK; sleep 3
-tap_text "Lacs"; sleep 1
+tap_text "Combe Neuve"; sleep 25; adb shell input swipe 540 1900 540 1400 400; sleep 2; shot 29_combe_neuve_ecart
+adb shell input keyevent KEYCODE_BACK; sleep 3
+tap_exact "💧 Lacs"; sleep 1
 
 # ---- écran Partage : saisie, enregistrement automatique, SMS de test
 adb shell am force-stop fr.cedric.rando; sleep 2

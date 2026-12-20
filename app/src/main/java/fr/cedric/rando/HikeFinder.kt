@@ -150,7 +150,7 @@ object HikeFinder {
         return x.intersect(y).size.toDouble() / minOf(x.size, y.size) >= 0.6
     }
 
-    fun stripHtml(s: String): String = s.replace(Regex("<[^>]*>"), " ")
+    fun stripHtml(s: String): String = (if (s == "null") "" else s).replace(Regex("<[^>]*>"), " ")
         .replace("&nbsp;", " ").replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", "\"")
         .replace("&agrave;", "à").replace("&eacute;", "é").replace("&egrave;", "è").replace("&ecirc;", "ê")
         .replace("&ccedil;", "ç").replace("&ocirc;", "ô").replace("&acirc;", "â").replace("&icirc;", "î")
@@ -433,8 +433,8 @@ object HikeFinder {
             key = "c2c:$id", source = HikeSource.C2C, name = title.ifBlank { c2cTitle(o) },
             lat = start.lat, lon = start.lon, fromOrigin = Geo.dist(lat, lon, start.lat, start.lon),
             length = len, ascent = asc, difficulty = c2cLabel(rating), level = c2cLevel(rating),
-            loop = if (types.isEmpty()) null else loop, multiDay = (o.optJSONArray("durations")?.optString(0)?.toIntOrNull() ?: 1) > 1,
-            departure = access?.name ?: "", teaser = stripHtml(c.optString("summary")).take(400),
+            loop = if (types.isEmpty()) null else loop, multiDay = (o.optJSONArray("durations")?.optString(0)?.toIntOrNull() ?: 1) > 1 || (len ?: 0.0) > 45_000,
+            departure = access?.name ?: "", teaser = stripHtml(c.optString("summary").takeIf { it != "null" } ?: "").take(400),
             photo = img, provider = "Camptocamp", webUrl = "https://www.camptocamp.org/routes/$id/fr",
             elevation = o.optDouble("elevation_max").takeIf { !it.isNaN() },
             track = track, ref = id.toString(),
