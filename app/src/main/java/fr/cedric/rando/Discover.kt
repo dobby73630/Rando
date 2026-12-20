@@ -18,6 +18,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -196,35 +202,39 @@ object Trails {
 fun presetDiscoverCenter(lat: Double, lon: Double, label: String) { DiscoverMemory.center = Triple(lat, lon, label) }
 
 /** Cadre la carte sur une zone, une fois qu'elle a sa taille réelle (sinon osmdroid cadre sur toute la France). */
-fun MapView.fitTo(b: BoundingBox, border: Int = 24) {
-    fitTarget = b; fitBorder = border
+fun MapView.fitTo(b: BoundingBox, border: Int = 24, topInset: Int = 0, bottomInset: Int = 0) {
+    fitTargets[this] = FitSpec(b, border, topInset, bottomInset)
     applyFit()
 }
 
-/** Zone à garder cadrée : recadrée à chaque changement de taille de la carte. */
-private val fitTargets = java.util.WeakHashMap<MapView, Pair<BoundingBox, Int>>()
-private var MapView.fitTarget: BoundingBox?
-    get() = fitTargets[this]?.first
-    set(v) { if (v == null) fitTargets.remove(this) else fitTargets[this] = v to (fitTargets[this]?.second ?: 24) }
-private var MapView.fitBorder: Int
-    get() = fitTargets[this]?.second ?: 24
-    set(v) { fitTargets[this]?.let { fitTargets[this] = it.first to v } }
+/** Zone à garder cadrée (partie visible entre les panneaux) : recadrée si la carte change de taille. */
+private class FitSpec(val box: BoundingBox, val border: Int, val top: Int, val bottom: Int)
+private val fitTargets = java.util.WeakHashMap<MapView, FitSpec>()
 
-/** Calcule le zoom nous-mêmes ; ne fait rien tant que la carte n'a pas une taille utile. */
+/** Calcule le zoom nous-mêmes ; ne fait rien tant que la partie visible de la carte n'a pas une taille utile. */
 private fun MapView.applyFit() {
-    val b = fitTarget ?: return
+    val f = fitTargets[this] ?: return
     if (getTag(R.id.fit_listener) == null) {
         setTag(R.id.fit_listener, true)
         addOnLayoutChangeListener { v, l, t, r, bo, ol, ot, or, ob ->
             if (bo - t != ob - ot || r - l != or - ol) (v as MapView).post { v.applyFit() }
         }
     }
-    val w = width - 2 * fitBorder; val h = height - 2 * fitBorder
+    val w = width - 2 * f.border; val h = height - 2 * f.border - f.top - f.bottom
     if (w < 80 || h < 80) return
-    val z = MapView.getTileSystem().getBoundingBoxZoom(b, w, h)
+    val z = MapView.getTileSystem().getBoundingBoxZoom(f.box, w, h)
     if (z.isNaN() || z.isInfinite()) return
     controller.setZoom(z.coerceIn(3.0, 17.0))
-    controller.setCenter(b.centerWithDateLine)
+    controller.setCenter(f.box.centerWithDateLine)
+    // la zone doit apparaître au milieu de la partie visible, pas derrière les panneaux
+    val shift = (f.bottom - f.top) / 2
+    if (shift != 0) scrollBy(0, shift)
+}
+
+/** Centre de la partie visible de la carte. */
+fun MapView.visibleCenter(topInset: Int, bottomInset: Int): GeoPoint {
+    val gp = projection.fromPixels(width / 2, (topInset + height - bottomInset) / 2)
+    return GeoPoint(gp.latitude, gp.longitude)
 }
 
 /** Mémoire de la dernière recherche (24 h) : on retrouve la liste en revenant sur l'écran. */
@@ -233,6 +243,7 @@ private object DiscoverMemory {
     val cache = HashMap<String, Entry>()
     var center: Triple<Double, Double, String>? = null
     var radiusKm = 10f
+    var sheetLevel = 1
     fun key(lat: Double, lon: Double, r: Float) = String.format(Locale.US, "%.3f,%.3f,%.0f", lat, lon, r)
     fun fresh(k: String) = cache[k]?.takeIf { System.currentTimeMillis() - it.t < 24 * 3600_000L }
 }
@@ -323,7 +334,7 @@ private fun ideaIcon(cat: String) = when (cat) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
+fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded: Boolean = false) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
@@ -345,7 +356,9 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
     var selected by remember { mutableStateOf<Trek?>(null) }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val overlay = remember { DeparturesOverlay { selected = it } }
-    var showMap by remember { mutableStateOf(true) }
+    var sheetLevel by remember { mutableStateOf(DiscoverMemory.sheetLevel) }   // 0 réduit, 1 moitié, 2 grand
+    var topPx by remember { mutableStateOf(0) }
+    var bottomPx by remember { mutableStateOf(0) }
     var choices by remember { mutableStateOf<List<Trails.Place>?>(null) }
     var moved by remember { mutableStateOf<GeoPoint?>(null) }       // centre de la carte après un glissement
     var touched by remember { mutableStateOf(false) }
@@ -429,7 +442,7 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
 
     val sel = selected
     if (sel != null) {
-        HikeDetail(sel, center, onBack = { selected = null }, onImported = onImported)
+        HikeDetail(sel, center, onBack = { selected = null }, onImported = onImported, insets = !embedded)
         return
     }
 
@@ -456,156 +469,204 @@ fun DiscoverScreen(onBack: () -> Unit, onImported: (Route) -> Unit) {
     val loading = loadingOff || loadingOsm || loadingIdeas
     LaunchedEffect(dayHikes.size, ideas.size, tab, c) { mapRef?.invalidate() }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-            RoundButton("←") { onBack() }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Randonnées", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(c?.let { "autour de ${it.third}" } ?: "partout en France", fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Spacer(Modifier.width(8.dp))
-            RoundButton("📍") { query = ""; searchHere() }
-        }
-        OutlinedTextField(
-            value = query, onValueChange = { query = it }, singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            placeholder = { Text("Autre lieu ou itinéraire", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { searchQuery() }),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp)) {
-            Text("Rayon ${radiusKm.toInt()} km", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            Spacer(Modifier.width(8.dp))
-            Slider(
-                value = radiusKm, onValueChange = { radiusKm = it.toInt().toFloat() }, valueRange = 5f..50f, steps = 8,
-                onValueChangeFinished = { center?.let { run(it) } }, modifier = Modifier.weight(1f),
-            )
-        }
-        if (showMap) Box(Modifier.fillMaxWidth().height(190.dp).clipToBounds()) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize().clipToBounds(),
-                factory = { cx ->
-                    MapView(cx).apply {
-                        setTileSource(Layer.IGN.osmdroidSource())
-                        setMultiTouchControls(true)
-                        zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-                        isTilesScaledToDpi = true
-                        isHorizontalMapRepetitionEnabled = false; isVerticalMapRepetitionEnabled = false
-                        controller.setZoom(if (c != null) 11.0 else 5.5)
-                        controller.setCenter(GeoPoint(c?.first ?: 46.6, c?.second ?: 2.4))
-                        overlays.add(overlay)
-                        // appui long : nouvelle recherche centrée sur ce point
-                        overlays.add(0, org.osmdroid.views.overlay.MapEventsOverlay(object : org.osmdroid.events.MapEventsReceiver {
-                            override fun singleTapConfirmedHelper(p: GeoPoint?) = false
-                            override fun longPressHelper(p: GeoPoint?): Boolean { p?.let { searchAt(it.latitude, it.longitude) }; return p != null }
-                        }))
-                        // glisser la carte fait apparaître « Chercher ici »
-                        setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_MOVE) touched = true; false }
-                        addMapListener(object : org.osmdroid.events.MapListener {
-                            override fun onScroll(event: org.osmdroid.events.ScrollEvent?): Boolean {
-                                val cc = center
-                                if (touched && cc != null) {
-                                    val m = mapCenter
-                                    val d = Geo.dist(cc.first, cc.second, m.latitude, m.longitude)
-                                    moved = if (d > maxOf(800.0, radiusKm * 150.0)) GeoPoint(m.latitude, m.longitude) else null
-                                }
-                                return false
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxSize().then(if (embedded) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())) {
+        val peekH = 150.dp
+        val halfH = (maxHeight * 0.5f).coerceAtLeast(peekH + 40.dp)
+        val fullH = (maxHeight - 140.dp).coerceAtLeast(halfH)
+        val targetH = when (sheetLevel) { 0 -> peekH; 2 -> fullH; else -> halfH }
+        var dragPx by remember { mutableStateOf<Float?>(null) }
+        val animH by androidx.compose.animation.core.animateDpAsState(targetH, label = "sheet")
+        val sheetH = dragPx?.let { with(density) { it.toDp() } } ?: animH
+        val targetPx = with(density) { targetH.roundToPx() }
+        LaunchedEffect(targetPx) { bottomPx = targetPx }
+
+        // ---------------------------------------------------------------- carte plein écran
+        AndroidView(
+            modifier = Modifier.fillMaxSize().clipToBounds(),
+            factory = { cx ->
+                MapView(cx).apply {
+                    setTileSource(Layer.IGN.osmdroidSource())
+                    setMultiTouchControls(true)
+                    zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+                    isTilesScaledToDpi = true
+                    isHorizontalMapRepetitionEnabled = false; isVerticalMapRepetitionEnabled = false
+                    controller.setZoom(if (c != null) 11.0 else 5.5)
+                    controller.setCenter(GeoPoint(c?.first ?: 46.6, c?.second ?: 2.4))
+                    overlays.add(overlay)
+                    // appui long : nouvelle recherche centrée sur ce point
+                    overlays.add(0, org.osmdroid.views.overlay.MapEventsOverlay(object : org.osmdroid.events.MapEventsReceiver {
+                        override fun singleTapConfirmedHelper(p: GeoPoint?) = false
+                        override fun longPressHelper(p: GeoPoint?): Boolean { p?.let { searchAt(it.latitude, it.longitude) }; return p != null }
+                    }))
+                    // glisser la carte fait apparaître « Chercher ici »
+                    setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_MOVE) touched = true; false }
+                    addMapListener(object : org.osmdroid.events.MapListener {
+                        override fun onScroll(event: org.osmdroid.events.ScrollEvent?): Boolean {
+                            val cc = center
+                            if (touched && cc != null) {
+                                val m = visibleCenter(topPx, bottomPx)
+                                val d = Geo.dist(cc.first, cc.second, m.latitude, m.longitude)
+                                moved = if (d > maxOf(800.0, radiusKm * 150.0)) m else null
                             }
-                            override fun onZoom(event: org.osmdroid.events.ZoomEvent?) = false
-                        })
-                        mapRef = this
-                    }
-                },
-                onRelease = { it.onDetach(); if (mapRef === it) mapRef = null },
-                update = { mv -> mv.invalidate() },
-            )
-            if (loading) Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 3.dp) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp))
-                    Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers balisés…"; else -> "Idées…" }, fontSize = 12.sp, maxLines = 1)
+                            return false
+                        }
+                        override fun onZoom(event: org.osmdroid.events.ZoomEvent?) = false
+                    })
+                    mapRef = this
+                }
+            },
+            onRelease = { it.onDetach(); if (mapRef === it) mapRef = null },
+            update = { mv -> mv.invalidate() },
+        )
+        LaunchedEffect(c, radiusKm, mapRef, topPx, bottomPx) {
+            val mv = mapRef ?: return@LaunchedEffect
+            val cc = c ?: return@LaunchedEffect
+            if (topPx == 0 || moved != null) return@LaunchedEffect
+            val dLat = radiusKm * 1000 / 111320.0; val dLon = dLat / Math.cos(Math.toRadians(cc.first))
+            mv.fitTo(BoundingBox(cc.first + dLat, cc.second + dLon, cc.first - dLat, cc.second - dLon), 16, topPx, bottomPx)
+        }
+
+        // ---------------------------------------------------------------- recherche (en haut)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Card(
+                Modifier.fillMaxWidth().onSizeChanged { topPx = it.height + with(density) { 8.dp.roundToPx() } },
+                colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp)) {
+                    if (onBack != null) { TextButton(onClick = onBack) { Text("←", fontSize = 20.sp) } }
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it }, singleLine = true, modifier = Modifier.weight(1f),
+                        placeholder = { Text(c?.let { "Autour de ${it.third}" } ?: "Lieu ou itinéraire", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { searchQuery() }),
+                    )
+                    TextButton(onClick = { query = ""; searchHere() }) { Text("📍", fontSize = 20.sp) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text("Rayon ${radiusKm.toInt()} km", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Spacer(Modifier.width(8.dp))
+                    Slider(
+                        value = radiusKm, onValueChange = { radiusKm = it.toInt().toFloat() }, valueRange = 5f..50f, steps = 8,
+                        onValueChangeFinished = { center?.let { run(it) } }, modifier = Modifier.weight(1f),
+                    )
                 }
             }
+            status?.let {
+                Surface(Modifier.padding(top = 6.dp), shape = RoundedCornerShape(12.dp), color = Color.White, shadowElevation = 3.dp) {
+                    Text(it, fontSize = 13.sp, color = Stone, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+            }
+            choices?.let { list ->
+                val ref = center
+                Card(Modifier.fillMaxWidth().padding(top = 6.dp).heightIn(max = 320.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(6.dp)) {
+                    LazyColumn {
+                        items(list) { p ->
+                            Row(Modifier.fillMaxWidth().clickable { status = null; run(Triple(p.lat, p.lon, p.name + if (p.detail.endsWith(")")) " " + p.detail.substringAfterLast(" ") else "")) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (p.detail.isNotBlank()) Text(p.detail, fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                ref?.let { r -> Text("à " + Geo.fmtKm(Geo.dist(r.first, r.second, p.lat, p.lon)), fontSize = 12.sp, color = Stone, maxLines = 1) }
+                            }
+                        }
+                        item { TextButton(onClick = { choices = null; status = null }, modifier = Modifier.fillMaxWidth()) { Text("Annuler") } }
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- boutons posés au-dessus du panneau
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = sheetH + 8.dp, start = 10.dp, end = 10.dp)) {
             moved?.let { m ->
                 Button(
                     onClick = { searchAt(m.latitude, m.longitude) },
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+                    modifier = Modifier.align(Alignment.Center),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 ) { Text("🔎 Chercher ici", fontWeight = FontWeight.Bold, maxLines = 1) }
             }
-            if (moved == null && !loading) Text(
-                "Glisse la carte ou appui long pour chercher ailleurs", fontSize = 10.sp, color = Color.White, maxLines = 1,
-                modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+            if (loading) Surface(Modifier.align(Alignment.CenterEnd), shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 3.dp) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp))
+                    Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers…"; else -> "Idées…" }, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+            if (moved == null && !loading && c != null) Text(
+                "Glisse la carte ou appui long pour chercher ailleurs", fontSize = 10.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.CenterStart).background(Color(0x99000000), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
             )
         }
-        LaunchedEffect(c, radiusKm, mapRef) {
-            val mv = mapRef ?: return@LaunchedEffect
-            val cc = c ?: return@LaunchedEffect
-            val dLat = radiusKm * 1000 / 111320.0; val dLon = dLat / Math.cos(Math.toRadians(cc.first))
-            mv.fitTo(BoundingBox(cc.first + dLat, cc.second + dLon, cc.first - dLat, cc.second - dLon))
-        }
-        TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Randos (${dayHikes.size})", maxLines = 1) })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Idées (${ideas.size})", maxLines = 1) })
-        }
-        status?.let { Text(it, fontSize = 13.sp, color = Stone, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) }
-        choices?.let { list ->
-            val ref = center
-            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).heightIn(max = 320.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(4.dp)) {
-                LazyColumn {
-                    items(list) { p ->
-                        Row(Modifier.fillMaxWidth().clickable { status = null; run(Triple(p.lat, p.lon, p.name + if (p.detail.endsWith(")")) " " + p.detail.substringAfterLast(" ") else "")) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(p.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (p.detail.isNotBlank()) Text(p.detail, fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            ref?.let { r -> Text("à " + Geo.fmtKm(Geo.dist(r.first, r.second, p.lat, p.lon)), fontSize = 12.sp, color = Stone, maxLines = 1) }
-                        }
+
+        // ---------------------------------------------------------------- panneau des résultats (3 hauteurs)
+        Surface(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(sheetH),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp), color = MaterialTheme.colorScheme.background, shadowElevation = 12.dp,
+        ) {
+            Column {
+                val peekPx = with(density) { peekH.toPx() }; val fullPx = with(density) { fullH.toPx() }
+                val halfPx = with(density) { halfH.toPx() }
+                val drag = Modifier.draggable(
+                    orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
+                    state = androidx.compose.foundation.gestures.rememberDraggableState { delta ->
+                        dragPx = ((dragPx ?: with(density) { sheetH.toPx() }) - delta).coerceIn(peekPx, fullPx)
+                    },
+                    onDragStopped = {
+                        val h = dragPx ?: halfPx
+                        sheetLevel = listOf(peekPx, halfPx, fullPx).withIndex().minBy { kotlin.math.abs(it.value - h) }.index
+                        DiscoverMemory.sheetLevel = sheetLevel; dragPx = null
+                    },
+                )
+                Box(
+                    Modifier.fillMaxWidth().height(26.dp).then(drag)
+                        .clickable { sheetLevel = if (sheetLevel == 2) 0 else sheetLevel + 1; DiscoverMemory.sheetLevel = sheetLevel }
+                        .semantics { contentDescription = "Poignée du panneau" },
+                    contentAlignment = Alignment.Center,
+                ) { Box(Modifier.width(44.dp).height(5.dp).background(Color(0xFFBDB8AA), RoundedCornerShape(3.dp))) }
+                TabRow(selectedTabIndex = tab, modifier = drag) {
+                    Tab(selected = tab == 0, onClick = { tab = 0; if (sheetLevel == 0) { sheetLevel = 1; DiscoverMemory.sheetLevel = 1 } }, text = { Text("Randos (${dayHikes.size})", maxLines = 1) })
+                    Tab(selected = tab == 1, onClick = { tab = 1; if (sheetLevel == 0) { sheetLevel = 1; DiscoverMemory.sheetLevel = 1 } }, text = { Text("Idées (${ideas.size})", maxLines = 1) })
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = false, onClick = { sheetLevel = if (sheetLevel == 2) 1 else 2; DiscoverMemory.sheetLevel = sheetLevel },
+                        label = { Text(if (sheetLevel == 2) "🗺 Voir la carte" else "☰ Agrandir la liste") })
+                    if (tab == 0) {
+                        listOf("Pertinence", "Proximité", "Durée").forEachIndexed { i, s -> FilterChip(selected = sort == i, onClick = { sort = i }, label = { Text(s) }) }
+                        FilterChip(selected = loopOnly, onClick = { loopOnly = !loopOnly }, label = { Text("⟲ Boucles") })
+                        FilterChip(selected = showFilters || dur >= 0 || dplus >= 0 || level > 0, onClick = { showFilters = !showFilters; if (showFilters && sheetLevel == 0) sheetLevel = 1 }, label = { Text("Filtres") })
                     }
-                    item { TextButton(onClick = { choices = null; status = null }, modifier = Modifier.fillMaxWidth()) { Text("Annuler") } }
                 }
-            }
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            FilterChip(selected = showMap, onClick = { showMap = !showMap }, label = { Text(if (showMap) "🗺 Masquer la carte" else "🗺 Carte") })
-            if (tab == 0) {
-                listOf("Pertinence", "Proximité", "Durée").forEachIndexed { i, s -> FilterChip(selected = sort == i, onClick = { sort = i }, label = { Text(s) }) }
-                FilterChip(selected = loopOnly, onClick = { loopOnly = !loopOnly }, label = { Text("⟲ Boucles") })
-                FilterChip(selected = showFilters || dur >= 0 || dplus >= 0 || level > 0, onClick = { showFilters = !showFilters }, label = { Text("Filtres") })
-            }
-        }
-        if (tab == 0) {
-            if (showFilters) Column(Modifier.padding(horizontal = 14.dp)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("⏱", fontSize = 13.sp)
-                    listOf("< 2 h", "2–4 h", "4–6 h", "> 6 h").forEachIndexed { i, s -> FilterChip(selected = dur == i, onClick = { dur = if (dur == i) -1 else i }, label = { Text(s) }) }
+                if (tab == 0 && showFilters) Column(Modifier.padding(horizontal = 14.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("⏱", fontSize = 13.sp)
+                        listOf("< 2 h", "2–4 h", "4–6 h", "> 6 h").forEachIndexed { i, s -> FilterChip(selected = dur == i, onClick = { dur = if (dur == i) -1 else i }, label = { Text(s) }) }
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("↗", fontSize = 13.sp)
+                        listOf("< 500 m", "500–1000 m", "> 1000 m").forEachIndexed { i, s -> FilterChip(selected = dplus == i, onClick = { dplus = if (dplus == i) -1 else i }, label = { Text(s) }) }
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("💪", fontSize = 13.sp)
+                        listOf("Facile", "Moyenne", "Difficile").forEachIndexed { i, s -> FilterChip(selected = level == i + 1, onClick = { level = if (level == i + 1) 0 else i + 1 }, label = { Text(s) }) }
+                    }
+                    if (dplus >= 0) Text("Le D+ n'est connu que pour une partie des sentiers OSM.", fontSize = 11.sp, color = Stone)
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("↗", fontSize = 13.sp)
-                    listOf("< 500 m", "500–1000 m", "> 1000 m").forEachIndexed { i, s -> FilterChip(selected = dplus == i, onClick = { dplus = if (dplus == i) -1 else i }, label = { Text(s) }) }
+                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(14.dp, 6.dp, 14.dp, 24.dp)) {
+                    if (tab == 0) {
+                        items(dayHikes, key = { it.key }) { h -> HikeCard(h) { selected = h } }
+                        if (multi.isNotEmpty()) {
+                            item { Text("Itinérance sur plusieurs jours", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp)) }
+                            items(multi, key = { it.key }) { h -> HikeCard(h) { selected = h } }
+                        }
+                        if (!loading && hikes.isNotEmpty() && filtered.isEmpty()) item { Text("Aucune rando ne correspond aux filtres.", color = Stone) }
+                        if (!loading && c != null && hikes.isEmpty() && status == null)
+                            item { Text("Aucune rando balisée trouvée ici : élargis le rayon ou regarde les Idées.", color = Stone) }
+                        item { Text("Sources : portails Geotrek des parcs et départements · © contributeurs OpenStreetMap (Waymarked Trails)", fontSize = 10.sp, color = Stone) }
+                    } else {
+                        items(ideas, key = { it.key }) { h -> IdeaCard(h) { selected = h } }
+                        item { Text("Buts de balade issus de Wikidata. Le tracé est calculé sur les sentiers depuis ta position, puis modifiable.", fontSize = 11.sp, color = Stone) }
+                    }
                 }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("💪", fontSize = 13.sp)
-                    listOf("Facile", "Moyenne", "Difficile").forEachIndexed { i, s -> FilterChip(selected = level == i + 1, onClick = { level = if (level == i + 1) 0 else i + 1 }, label = { Text(s) }) }
-                }
-                if (dplus >= 0) Text("Le D+ n'est connu que pour une partie des sentiers OSM.", fontSize = 11.sp, color = Stone)
-            }
-        }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(14.dp, 6.dp, 14.dp, 24.dp)) {
-            if (tab == 0) {
-                items(dayHikes, key = { it.key }) { h -> HikeCard(h) { selected = h } }
-                if (multi.isNotEmpty()) {
-                    item { Text("Itinérance sur plusieurs jours", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 10.dp)) }
-                    items(multi, key = { it.key }) { h -> HikeCard(h) { selected = h } }
-                }
-                if (!loading && hikes.isNotEmpty() && filtered.isEmpty()) item { Text("Aucune rando ne correspond aux filtres.", color = Stone) }
-                if (!loading && c != null && hikes.isEmpty() && status == null)
-                    item { Text("Aucune rando balisée trouvée ici : élargis le rayon ou regarde les Idées.", color = Stone) }
-                item { Text("Sources : portails Geotrek des parcs et départements · © contributeurs OpenStreetMap (Waymarked Trails)", fontSize = 10.sp, color = Stone) }
-            } else {
-                items(ideas, key = { it.key }) { h -> IdeaCard(h) { selected = h } }
-                item { Text("Buts de balade issus de Wikidata. Le tracé est calculé sur les sentiers depuis ta position, puis modifiable.", fontSize = 11.sp, color = Stone) }
             }
         }
     }
@@ -655,7 +716,7 @@ private fun IdeaCard(h: Trek, onClick: () -> Unit) {
 }
 
 @Composable
-fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> Unit, onImported: (Route) -> Unit) {
+fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> Unit, onImported: (Route) -> Unit, insets: Boolean = true) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var pts by remember { mutableStateOf<List<TP>?>(null) }
@@ -714,7 +775,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                     mv.invalidate()
                 },
             )
-            Row(Modifier.statusBarsPadding().padding(10.dp)) { RoundButton("←") { onBack() } }
+            Row(Modifier.then(if (insets) Modifier.statusBarsPadding() else Modifier).padding(10.dp)) { RoundButton("←") { onBack() } }
             if (pts == null && error == null) Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(16.dp), color = Color.White, shadowElevation = 4.dp) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp); Spacer(Modifier.width(10.dp))
@@ -723,7 +784,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
             }
         }
         Surface(shadowElevation = 12.dp, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
+            Column(Modifier.fillMaxWidth().then(if (insets) Modifier.navigationBarsPadding() else Modifier).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp)) {
                 // partie qui défile : infos ; les boutons restent toujours visibles en dessous
                 Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

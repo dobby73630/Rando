@@ -124,6 +124,8 @@ val OpenDiscover = mutableStateOf(false)
 fun App(store: RouteStore, importUri: MutableState<Uri?>) {
     val ctx = LocalContext.current
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    // onglet de l'accueil, gardé quand on revient du planificateur ; la Carte au démarrage
+    var homeTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
     var routes by remember { mutableStateOf(store.all()) }
     var sendTarget by remember { mutableStateOf<SendTarget?>(null) }
 
@@ -154,7 +156,7 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
     }
 
     LaunchedEffect(OpenDiscover.value) {
-        if (OpenDiscover.value) { OpenDiscover.value = false; screen = Screen.Discover }
+        if (OpenDiscover.value) { OpenDiscover.value = false; homeTab = 0; screen = Screen.Home }
     }
 
     LaunchedEffect(importUri.value) {
@@ -172,8 +174,10 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
             onShowJob = { sendTarget = SendTarget("", null, null) },
             onRename = { r, n -> store.save(r.copy(name = n)); routes = store.all() },
             onLive = { screen = Screen.Live },
-            onDiscover = { screen = Screen.Discover },
+            onDiscover = { homeTab = 0 },
             onFixHike = { screen = Screen.Fix(it) },
+            tab = homeTab, onTab = { homeTab = it },
+            onImportedTrek = { r -> routes = store.all(); screen = Screen.Planner(r) },
         )
         is Screen.Discover -> {
             BackHandler { screen = Screen.Home }
@@ -228,6 +232,9 @@ fun HomeScreen(
     onLive: () -> Unit,
     onFixHike: (String) -> Unit,
     onDiscover: () -> Unit,
+    tab: Int,
+    onTab: (Int) -> Unit,
+    onImportedTrek: (Route) -> Unit,
 ) {
     val live by LiveHike.state.collectAsState()
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -239,7 +246,6 @@ fun HomeScreen(
     }
     val job by PackJob.state.collectAsState()
     val sharing by LiveShare.active.collectAsState()
-    var tab by rememberSaveable { mutableStateOf(0) }
     var toRename by remember { mutableStateOf<Route?>(null) }
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(onImport) }
@@ -248,18 +254,18 @@ fun HomeScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
+            if (tab != 0) TopAppBar(
                 title = {
                     Column {
                         Text("Carte Rando", fontWeight = FontWeight.Bold)
                         Text(
-                            when (tab) { 0 -> "${routes.size} itinéraire(s)"; 1 -> "Historique des sorties"; else -> "Sécurité" },
+                            when (tab) { 1 -> "${routes.size} itinéraire(s)"; 2 -> "Historique des sorties"; else -> "Sécurité" },
                             fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f),
                         )
                     }
                 },
                 actions = {
-                    if (tab == 0) {
+                    if (tab == 1) {
                         TextButton(onClick = onDiscover) { Text("🔍 Chercher", color = Color.White) }
                         TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("GPX", color = Color.White) }
                     }
@@ -269,21 +275,29 @@ fun HomeScreen(
         },
         bottomBar = {
             NavigationBar(containerColor = Color.White) {
-                NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Text("🗺️", fontSize = 20.sp) }, label = { Text("Itinéraires") })
-                NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Text("🥾", fontSize = 20.sp) }, label = { Text("Mes randos") })
+                NavigationBarItem(selected = tab == 0, onClick = { onTab(0) }, icon = { Text("🧭", fontSize = 20.sp) }, label = { Text("Carte", maxLines = 1) })
+                NavigationBarItem(selected = tab == 1, onClick = { onTab(1) }, icon = { Text("🗺️", fontSize = 20.sp) }, label = { Text("Itinéraires", maxLines = 1, softWrap = false) })
+                NavigationBarItem(selected = tab == 2, onClick = { onTab(2) }, icon = { Text("🥾", fontSize = 20.sp) }, label = { Text("Randos", maxLines = 1) })
                 NavigationBarItem(
-                    selected = tab == 2, onClick = { tab = 2 },
-                    icon = { Text(if (sharing) "📡" else "📍", fontSize = 20.sp) }, label = { Text(if (sharing) "Partage actif" else "Partage") },
+                    selected = tab == 3, onClick = { onTab(3) },
+                    icon = { Text(if (sharing) "📡" else "📍", fontSize = 20.sp) }, label = { Text(if (sharing) "Actif" else "Partage", maxLines = 1) },
                 )
             }
         },
         floatingActionButton = {
-            if (tab == 0) ExtendedFloatingActionButton(
+            if (tab == 1) ExtendedFloatingActionButton(
                 onClick = onNew, containerColor = Forest, contentColor = Color.White,
                 icon = { Icon(Icons.Default.Add, contentDescription = null) }, text = { Text("Nouvel itinéraire") },
             )
         },
     ) { pad ->
+        if (tab == 0) {
+            Column(Modifier.padding(pad).fillMaxSize()) {
+                live?.takeIf { it.fresh }?.let { l -> Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { LiveCard(l, onOpen = onLive) } }
+                Box(Modifier.weight(1f)) { DiscoverScreen(onBack = null, onImported = onImportedTrek, embedded = true) }
+            }
+            return@Scaffold
+        }
         Column(Modifier.padding(pad).fillMaxSize().padding(horizontal = 12.dp)) {
             live?.takeIf { it.fresh }?.let { l ->
                 Spacer(Modifier.height(10.dp))
@@ -310,8 +324,8 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(10.dp))
             when (tab) {
-                1 -> HikesList(onOpen = onOpen, onFix = onFixHike)
-                2 -> ShareScreen()
+                2 -> HikesList(onOpen = onOpen, onFix = onFixHike)
+                3 -> ShareScreen()
                 else -> {
                     if (routes.isEmpty()) EmptyRoutes()
                     LazyColumn(

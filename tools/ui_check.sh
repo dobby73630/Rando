@@ -21,6 +21,16 @@ for m in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[
         a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
 PY
 }
+pos_desc() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
+  python3 - "$1" <<'PY'
+import re,sys
+x=open('/tmp/ui.xml',encoding='utf-8').read()
+for m in re.finditer(r'<node [^>]*?content-desc="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',x):
+    if sys.argv[1].lower() in m.group(1).lower():
+        a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
+PY
+}
 tap_text() {   # touche le 1er élément dont le texte contient $1
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
   xy=$(python3 - "$1" <<'PY'
@@ -51,8 +61,12 @@ pos=$(pos_text "Pertinence"); y=${pos#* }
 tap_text "Filtres"; sleep 2; shot 06_filtres
 tap_text "Filtres"; sleep 1
 [ -n "$pos" ] && adb shell input swipe 100 $y 1000 $y 300 && sleep 1 && adb shell input swipe 100 $y 1000 $y 300; sleep 2
-tap_text "Masquer la carte"; sleep 2; shot 07_sans_carte
-tap_text "Carte"; sleep 3
+tap_text "Agrandir la liste"; sleep 2; shot 07_liste_agrandie
+tap_text "Voir la carte"; sleep 2
+h=$(pos_desc "Poignée"); echo "poignée: $h"
+[ -n "$h" ] && adb shell input swipe ${h% *} ${h#* } ${h% *} 2150 500; sleep 3; shot 07b_panneau_reduit
+h=$(pos_desc "Poignée"); [ -n "$h" ] && adb shell input swipe ${h% *} ${h#* } ${h% *} 250 600; sleep 3; shot 07c_panneau_plein
+h=$(pos_desc "Poignée"); [ -n "$h" ] && adb shell input swipe ${h% *} ${h#* } ${h% *} 1300 500; sleep 3; shot 07d_panneau_moitie
 tap_text "Idées"; sleep 3; shot 08_idees
 tap_text "Randos"; sleep 2
 tap_text "Parc naturel"; sleep 15; shot 09_fiche
@@ -66,7 +80,7 @@ adb shell input keyevent KEYCODE_BACK; sleep 3
 adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 48.073 --ed lon 6.878 --es label "Gérardmer"
 sleep 30; shot 13_gerardmer
 # ---- homonymes + déplacer la zone
-tap_text "Autre lieu"; sleep 1; adb shell input text "Sainte-Reine"; sleep 1; adb shell input keyevent 66; sleep 6
+tap_text "Autour de"; sleep 1; adb shell input text "Sainte-Reine"; sleep 1; adb shell input keyevent 66; sleep 6
 adb shell input keyevent KEYCODE_BACK; sleep 1; shot 14_homonymes
 tap_text "Savoie"; sleep 30; shot 15_sainte_reine_savoie
 adb shell input swipe 700 900 300 700 700; sleep 3; shot 16_carte_deplacee
@@ -75,7 +89,9 @@ adb shell input swipe 540 850 541 851 1500; sleep 30; shot 18_appui_long
 
 # ---- écran Partage : saisie, enregistrement automatique, SMS de test
 adb shell am force-stop fr.cedric.rando; sleep 2
-adb shell am start -n fr.cedric.rando/.MainActivity; sleep 6
+adb shell am start -n fr.cedric.rando/.MainActivity; sleep 20; shot 19_demarrage_appli
+tap_text "Itinéraires"; sleep 3; shot 24_onglet_itineraires
+tap_text "Randos"; sleep 3; shot 25_onglet_randos
 tap_text "Partage"; sleep 3
 tap_text "Ton prénom"; sleep 1; adb shell input text "Cedric"; sleep 1
 tap_text "Numéro"; sleep 1; adb shell input text "0612345678"; sleep 1
