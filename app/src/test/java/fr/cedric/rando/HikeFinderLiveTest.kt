@@ -32,9 +32,10 @@ class HikeFinderLiveTest {
             if (hikes.isEmpty() && ideas.isEmpty()) { Thread.sleep(3000); HikeFinder.search(ll.first, ll.second, radius).let { hikes = it.first; ideas = it.second } }
             val dt = (System.currentTimeMillis() - t0) / 1000.0
             val off = hikes.count { it.source == HikeSource.OFFICIAL }
+            val c2cN = hikes.count { it.source == HikeSource.C2C }
             val day = hikes.count { !it.multiDay }
-            println(String.format("\n### %-20s : %3d randos (%d officielles, %d OSM, %d à la journée) · %d idées · %.1f s",
-                name, hikes.size, off, hikes.size - off, day, ideas.size, dt))
+            println(String.format("\n### %-20s : %3d randos (%d officielles, %d Camptocamp, %d OSM, %d à la journée, %d lacs) · %d idées · %.1f s",
+                name, hikes.size, off, c2cN, hikes.size - off - c2cN, day, hikes.count { it.lake }, ideas.size, dt))
             hikes.take(if (name.startsWith("Sainte")) 40 else 8).forEach { println(line(it)) }
             println("  Idées : " + ideas.take(12).joinToString(" · ") { "${it.name} (${it.category}, ${Geo.fmtKm(it.fromOrigin)})" })
 
@@ -47,6 +48,18 @@ class HikeFinderLiveTest {
                 if (tr == null || tr.size < 2) failures.add("$name : tracé officiel introuvable ${h.name}")
                 else if (Geo.dist(tr.first().lat, tr.first().lon, h.lat, h.lon) > 2000 && Geo.dist(tr.last().lat, tr.last().lon, h.lat, h.lon) > 2000)
                     failures.add("$name : tracé officiel loin du départ ${h.name}")
+            }
+        }
+        // Lieu témoin ajouté : les lacs de Forclaz (Tarentaise), rayon 5 km
+        run {
+            val (hk, _) = HikeFinder.search(45.6578, 6.7039, 5000.0)
+            println("\n### Lacs de Forclaz (73), 5 km : ${hk.size} randos, ${hk.count { it.lake }} avec lac")
+            hk.take(15).forEach { println(line(it)) }
+            if (hk.none { it.name.contains("Forclaz", true) }) failures.add("Forclaz : la rando des lacs de Forclaz est introuvable")
+            hk.filter { it.name.contains("N202") || it.name.contains("projet", true) }.forEach { failures.add("Forclaz : itinéraire parasite ${it.name}") }
+            hk.filter { it.fromOrigin > 5001 }.forEach { failures.add("Forclaz : départ hors rayon ${it.name}") }
+            hk.filter { it.source == HikeSource.C2C }.forEach { h ->
+                if (h.track == null && h.goalLat == null) failures.add("Forclaz : ni tracé ni but pour ${h.name}")
             }
         }
         println("\n=========== BILAN : " + if (failures.isEmpty()) "TOUT EST OK" else "${failures.size} ÉCHEC(S)")

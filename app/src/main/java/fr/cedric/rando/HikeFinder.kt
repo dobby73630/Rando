@@ -25,7 +25,7 @@ import kotlin.math.tan
  *  - IDEA     : buts de balade (sommets, lacs, cascades, châteaux…) via Wikidata, tracé calculé ensuite.
  * Aucune dépendance Android : testé contre les vrais services à chaque compilation.
  */
-enum class HikeSource { OFFICIAL, OSM, IDEA }
+enum class HikeSource { OFFICIAL, OSM, C2C, IDEA }
 
 data class Trek(
     val key: String,
@@ -57,6 +57,10 @@ data class Trek(
     val track: List<TP>? = null,
     /** Référence technique pour charger le tracé (API Geotrek + id). */
     val ref: String = "",
+    /** Camptocamp : but de la rando (sommet, lac…) quand le tracé n'est pas dessiné. */
+    val goalLat: Double? = null, val goalLon: Double? = null,
+    /** Passe par un lac (titre, but ou étape). */
+    val lake: Boolean = false,
     var score: Double = 0.0,
 ) {
     /** Durée affichable : celle de la source, sinon estimation DIN 33466. */
@@ -169,6 +173,8 @@ object HikeFinder {
         Labels(m("trek_practice"), m("trek_difficulty"), m("trek_route"))
     }
 
+    private val LAKE = Regex("\\blacs?\\b|\\bétangs?\\b", RegexOption.IGNORE_CASE)
+
     private val NOT_HIKING = Regex("v[ée]lo|vtt|cyclo|[ée]questre|cheval|canyon|escalade|vertical|ferrata|sp[ée]l[ée]o|kayak|cano[ëe]|ski|gravel|moto|4x4|auto|voiture|\\btrail\\b|running|course", RegexOption.IGNORE_CASE)
 
     private fun levelOf(label: String?): Int {
@@ -230,6 +236,7 @@ object HikeFinder {
                             photo = photo?.takeIf { it.startsWith("http") }, provider = p.name,
                             webUrl = t.optString("pdf").takeIf { it.startsWith("http") },
                             ref = "${p.api}|${t.optInt("id")}",
+                            lake = LAKE.containsMatchIn(name) || LAKE.containsMatchIn(t.optString("description_teaser")),
                         ))
                     }
                     url = o.optString("next").takeIf { it.startsWith("http") }
@@ -310,6 +317,9 @@ object HikeFinder {
         val track = chain(pieces)
         if (track.size < 2) return null
         val tags = o.optJSONObject("tags") ?: JSONObject()
+        // un itinéraire sans balisage ni réseau déclaré n'est pas une rando (ex. « Ancien projet de tracé de la N202 »)
+        if (tags.optString("network").isBlank() && tags.optString("osmc:symbol").isBlank() && tags.optString("ref").isBlank()) return null
+        if (Regex("projet|ancien trac|route nationale|\\bN ?\\d{2,3}\\b", RegexOption.IGNORE_CASE).containsMatchIn(o.optString("name"))) return null
         val len = Geo.length(track)
         val loop = tags.optString("roundtrip") == "yes" || Geo.dist(track.first(), track.last()) < 300
         val start = if (loop) track.minBy { Geo.dist(lat, lon, it.lat, it.lon) }
@@ -326,6 +336,7 @@ object HikeFinder {
             webUrl = o.optString("official_website").ifBlank { tags.optString("website") }.takeIf { it.startsWith("http") },
             difficulty = null, track = track, ref = id.toString(),
             departure = if (loop) "Boucle" else "",
+            lake = Regex("\\blacs?\\b", RegexOption.IGNORE_CASE).containsMatchIn(name),
         )
     }
 
@@ -353,6 +364,112 @@ object HikeFinder {
     fun osmByName(q: String, lat: Double, lon: Double): List<Trek> {
         val stubs = wmtList("$WMT/list/search?limit=40&query=" + URLEncoder.encode(q, "UTF-8"))
         return parallel(stubs.take(30).map { s -> { osmDetails(s.id, lat, lon) } }, 60).filterNotNull()
+    }
+
+
+    // ------------------------------------------------------------------ Camptocamp (montagne)
+    private const val C2C = "https://api.camptocamp.org"
+
+    private fun pointOf(geom: String?): TP? {
+        val g = geom?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        val c = g.optJSONArray("coordinates") ?: return null
+        return unmerc(c.getDouble(0), c.getDouble(1))
+    }
+
+    private fun linesOf(geom: String?): List<TP>? {
+        val g = geom?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        val pieces = when (g.optString("type")) {
+            "LineString" -> listOf(g.getJSONArray("coordinates"))
+            "MultiLineString" -> g.getJSONArray("coordinates").let { a -> (0 until a.length()).map { a.getJSONArray(it) } }
+            else -> return null
+        }.map { l -> (0 until l.length()).map { i -> l.getJSONArray(i).let { p -> unmerc(p.getDouble(0), p.getDouble(1)) } } }
+        return chain(pieces).takeIf { it.size >= 2 }
+    }
+
+    private fun c2cTitle(o: JSONObject): String {
+        val locs = o.optJSONArray("locales") ?: return ""
+        val l = (0 until locs.length()).map { locs.getJSONObject(it) }.let { all -> all.firstOrNull { it.optString("lang") == "fr" } ?: all.firstOrNull() } ?: return ""
+        val pre = l.optString("title_prefix").trim(); val t = l.optString("title").trim()
+        return if (pre.isNotBlank() && t.isNotBlank()) "$pre : $t" else pre.ifBlank { t }
+    }
+
+    private fun c2cLevel(r: String?) = when (r) { "T1" -> 1; "T2" -> 2; null, "" -> 0; else -> 3 }
+    private fun c2cLabel(r: String?) = when (r) {
+        "T1" -> "T1 · randonnée facile"; "T2" -> "T2 · randonnée en montagne"; "T3" -> "T3 · montagne exigeante"
+        "T4" -> "T4 · randonnée alpine"; else -> null
+    }
+
+    /** Fiche complète d'un itinéraire Camptocamp : départ (parking), but, tracé s'il est dessiné. */
+    fun c2cDetails(id: Long, lat: Double, lon: Double): Trek? {
+        val o = json("$C2C/routes/$id?cook=fr", 20000) ?: return null
+        val c = o.optJSONObject("cooked") ?: JSONObject()
+        val title = stripHtml(c.optString("title_prefix")).let { pre -> val t = stripHtml(c.optString("title")); if (pre.isNotBlank() && t.isNotBlank()) "$pre : $t" else pre.ifBlank { t } }
+        val goal = pointOf(o.optJSONObject("geometry")?.optString("geom"))
+        val track = linesOf(o.optJSONObject("geometry")?.optString("geom_detail").takeIf { it != "null" })
+        val wps = o.optJSONObject("associations")?.optJSONArray("waypoints") ?: JSONArray()
+        class Wp(val type: String, val ele: Double?, val p: TP?, val name: String)
+        val list = (0 until wps.length()).map { wps.getJSONObject(it) }.map { w ->
+            val nm = w.optJSONArray("locales")?.let { l -> if (l.length() > 0) l.getJSONObject(0).optString("title") else "" } ?: ""
+            Wp(w.optString("waypoint_type"), w.optDouble("elevation").takeIf { !it.isNaN() }, pointOf(w.optJSONObject("geometry")?.optString("geom")), nm)
+        }
+        val main = list.firstOrNull { it.p != null && goal != null && Geo.dist(it.p, goal) < 50 } ?: list.firstOrNull { it.type != "access" }
+        // départ : le parking dont l'altitude colle le mieux au point bas de l'itinéraire, sinon le plus proche du but
+        val eMin = o.optDouble("elevation_min").takeIf { !it.isNaN() }
+        val access = list.filter { it.type == "access" && it.p != null }.minByOrNull { a ->
+            if (eMin != null && a.ele != null) kotlin.math.abs(a.ele - eMin) else Geo.dist(a.p!!, goal ?: a.p)
+        }
+        val start = track?.let { t -> listOf(t.first(), t.last()).minBy { Geo.dist(lat, lon, it.lat, it.lon) } } ?: access?.p ?: return null
+        val types = o.optJSONArray("route_types")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+        val rating = o.optString("hiking_rating").takeIf { it.isNotBlank() && it != "null" }
+        val img = o.optJSONObject("associations")?.optJSONArray("images")?.let { a ->
+            if (a.length() > 0) a.getJSONObject(0).optString("filename").takeIf { it.isNotBlank() }?.let { f ->
+                "https://media.camptocamp.org/c2corg-active/" + f.substringBeforeLast(".") + "MI.jpg"
+            } else null
+        }
+        val asc = o.optDouble("height_diff_up").takeIf { !it.isNaN() && it > 0 }
+        val len = o.optDouble("route_length").takeIf { !it.isNaN() && it > 0 } ?: track?.let { Geo.length(it) }
+        val loop = "loop" in types || "loop_hut" in types
+        return Trek(
+            key = "c2c:$id", source = HikeSource.C2C, name = title.ifBlank { c2cTitle(o) },
+            lat = start.lat, lon = start.lon, fromOrigin = Geo.dist(lat, lon, start.lat, start.lon),
+            length = len, ascent = asc, difficulty = c2cLabel(rating), level = c2cLevel(rating),
+            loop = if (types.isEmpty()) null else loop, multiDay = (o.optJSONArray("durations")?.optString(0)?.toIntOrNull() ?: 1) > 1,
+            departure = access?.name ?: "", teaser = stripHtml(c.optString("summary")).take(400),
+            photo = img, provider = "Camptocamp", webUrl = "https://www.camptocamp.org/routes/$id/fr",
+            elevation = o.optDouble("elevation_max").takeIf { !it.isNaN() },
+            track = track, ref = id.toString(),
+            goalLat = goal?.lat, goalLon = goal?.lon,
+            lake = LAKE.containsMatchIn(title) || list.any { it.type == "lake" },
+        )
+    }
+
+    /** Itinéraires de randonnée Camptocamp dont le DÉPART est dans le rayon. */
+    fun c2c(lat: Double, lon: Double, radius: Double, maxDetails: Int = 120): List<Trek> {
+        // le point fourni par la liste est le but : on élargit la zone de 6 km pour ne pas rater un départ proche
+        val b = box(lat, lon, radius + 6000)
+        val a = merc(b[0], b[1]); val c = merc(b[2], b[3])
+        class Row(val id: Long, val d: Double)
+        val rows = ArrayList<Row>()
+        var off = 0; var total = Int.MAX_VALUE
+        while (off < minOf(total, 400)) {
+            val o = json(String.format(Locale.US, "%s/routes?bbox=%.0f,%.0f,%.0f,%.0f&act=hiking&pl=fr&limit=100&offset=%d", C2C, a.first, a.second, c.first, c.second, off), 20000) ?: break
+            total = o.optInt("total", 0)
+            val docs = o.optJSONArray("documents") ?: break
+            for (i in 0 until docs.length()) {
+                val r = docs.getJSONObject(i)
+                val q = r.optString("quality")
+                if (q == "draft" || q == "empty") continue
+                val rt = r.optString("hiking_rating")
+                if (rt == "T5" || rt == "T6") continue                         // alpinisme : hors sujet
+                val p = pointOf(r.optJSONObject("geometry")?.optString("geom")) ?: continue
+                rows.add(Row(r.getLong("document_id"), Geo.dist(lat, lon, p.lat, p.lon)))
+            }
+            if (docs.length() < 100) break
+            off += 100
+        }
+        val near = rows.sortedBy { it.d }.take(maxDetails)
+        return parallel(near.map { r -> { c2cDetails(r.id, lat, lon) } }, 60).filterNotNull()
+            .filter { it.fromOrigin <= radius && !it.name.contains("accès pédestre", true) }
     }
 
     // ------------------------------------------------------------------ Idées (Wikidata)
@@ -424,8 +541,16 @@ object HikeFinder {
     }
 
     // ------------------------------------------------------------------ fusion et classement
-    /** Supprime les doublons OSM d'une rando officielle, puis note tout le monde. */
-    fun merge(official: List<Trek>, osm: List<Trek>, radius: Double): List<Trek> {
+    /** Même rando ? (noms proches au sens strict, départs voisins) */
+    private fun sameTrek(a: Trek, b: Trek): Boolean {
+        val x = norm(a.name).split(" ").toSet(); val y = norm(b.name).split(" ").toSet()
+        if (x.isEmpty() || y.isEmpty()) return false
+        val j = x.intersect(y).size.toDouble() / maxOf(x.size, y.size)
+        return j >= 0.5 && Geo.dist(a.lat, a.lon, b.lat, b.lon) < 3000
+    }
+
+    /** Supprime les doublons (officiel > Camptocamp > OSM), puis note tout le monde. */
+    fun merge(official: List<Trek>, osm: List<Trek>, radius: Double, c2c: List<Trek> = emptyList()): List<Trek> {
         val keptOsm = osm.filter { o ->
             official.none { f ->
                 similar(f.name, o.name) && Geo.dist(f.lat, f.lon, o.lat, o.lon) < 6000 ||
@@ -434,9 +559,12 @@ object HikeFinder {
             }
         }.distinctBy { norm(it.name) + "|" + (it.length?.div(500)?.toInt() ?: 0) }
         val officialUnique = official.distinctBy { norm(it.name) + "|" + (it.length?.div(300)?.toInt() ?: 0) }
-        val all = officialUnique + keptOsm
+        val keptC2c = c2c.filter { k -> officialUnique.none { sameTrek(it, k) } }.distinctBy { it.key }
+        val keptOsm2 = keptOsm.filter { o -> keptC2c.none { sameTrek(it, o) } }
+        val all = officialUnique + keptC2c + keptOsm2
         all.forEach { h ->
-            h.score = (if (h.source == HikeSource.OFFICIAL) 3.0 else 2.0) +
+            h.score = (when (h.source) { HikeSource.OFFICIAL -> 3.0; HikeSource.C2C -> 2.5; else -> 2.0 }) +
+                (if (h.lake) 0.4 else 0.0) +
                 (if (h.loop == true) 1.0 else 0.0) +
                 (if (h.teaser.isNotBlank()) 0.3 else 0.0) + (if (h.photo != null) 0.3 else 0.0) -
                 1.5 * h.fromOrigin / radius -
@@ -448,8 +576,8 @@ object HikeFinder {
 
     /** Recherche complète (bloquante). */
     fun search(lat: Double, lon: Double, radius: Double): Pair<List<Trek>, List<Trek>> {
-        val f = parallel(listOf({ official(lat, lon, radius) }, { osm(lat, lon, radius) }), 70)
-        val off = f.getOrNull(0) ?: emptyList(); val osm = f.getOrNull(1) ?: emptyList()
-        return merge(off, osm, radius) to ideas(lat, lon, radius)
+        val f = parallel(listOf({ official(lat, lon, radius) }, { osm(lat, lon, radius) }, { c2c(lat, lon, radius) }), 90)
+        val off = f.getOrNull(0) ?: emptyList(); val osm = f.getOrNull(1) ?: emptyList(); val cc = f.getOrNull(2) ?: emptyList()
+        return merge(off, osm, radius, cc) to ideas(lat, lon, radius)
     }
 }

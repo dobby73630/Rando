@@ -286,6 +286,7 @@ private class DeparturesOverlay(val onTap: (Trek) -> Unit) : Overlay() {
     private val fills = mapOf(
         HikeSource.OFFICIAL to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F5D3A.toInt() },
         HikeSource.OSM to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1C7ED6.toInt() },
+        HikeSource.C2C to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF7048E8.toInt() },
         HikeSource.IDEA to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE8590C.toInt() },
     )
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f; color = 0xFFFFFFFF.toInt() }
@@ -353,6 +354,8 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
     var loadingOff by remember { mutableStateOf(false) }
     var loadingOsm by remember { mutableStateOf(false) }
     var loadingIdeas by remember { mutableStateOf(false) }
+    var loadingC2c by remember { mutableStateOf(false) }
+    var lakeOnly by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var hikes by remember { mutableStateOf<List<Trek>>(emptyList()) }
     var ideas by remember { mutableStateOf<List<Trek>>(emptyList()) }
@@ -381,17 +384,17 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
         val cached = if (force) null else DiscoverMemory.fresh(k)
         if (cached != null) { hikes = cached.hikes; ideas = cached.ideas; status = null; return }
         hikes = emptyList(); ideas = emptyList(); status = null
-        loadingOff = true; loadingOsm = true; loadingIdeas = true
+        loadingOff = true; loadingOsm = true; loadingIdeas = true; loadingC2c = true
         scope.launch {
-            var off: List<Trek> = emptyList(); var osm: List<Trek> = emptyList()
-            val a = async(Dispatchers.IO) { runCatching { HikeFinder.official(c.first, c.second, r) }.getOrDefault(emptyList()) }
-            val b = async(Dispatchers.IO) { runCatching { HikeFinder.osm(c.first, c.second, r) }.getOrDefault(emptyList()) }
-            val d = async(Dispatchers.IO) { runCatching { HikeFinder.ideas(c.first, c.second, r) }.getOrDefault(emptyList()) }
-            launch { off = a.await(); hikes = HikeFinder.merge(off, osm, r); loadingOff = false }
-            launch { ideas = d.await(); loadingIdeas = false }
-            osm = b.await(); off = a.await()
-            hikes = HikeFinder.merge(off, osm, r); loadingOsm = false
-            ideas = d.await()
+            // chaque source s'affiche dès qu'elle répond ; la fusion est refaite à chaque arrivée
+            var off: List<Trek> = emptyList(); var osm: List<Trek> = emptyList(); var cc: List<Trek> = emptyList()
+            fun remerge() { hikes = HikeFinder.merge(off, osm, r, cc) }
+            listOf(
+                launch { off = withContext(Dispatchers.IO) { runCatching { HikeFinder.official(c.first, c.second, r) }.getOrDefault(emptyList()) }; remerge(); loadingOff = false },
+                launch { cc = withContext(Dispatchers.IO) { runCatching { HikeFinder.c2c(c.first, c.second, r) }.getOrDefault(emptyList()) }; remerge(); loadingC2c = false },
+                launch { osm = withContext(Dispatchers.IO) { runCatching { HikeFinder.osm(c.first, c.second, r) }.getOrDefault(emptyList()) }; remerge(); loadingOsm = false },
+                launch { ideas = withContext(Dispatchers.IO) { runCatching { HikeFinder.ideas(c.first, c.second, r) }.getOrDefault(emptyList()) }; loadingIdeas = false },
+            ).forEach { it.join() }
             if (hikes.isEmpty() && ideas.isEmpty()) status = "Aucun résultat : réseau ? (${HikeFinder.lastError ?: "?"})"
             else DiscoverMemory.cache[k] = DiscoverMemory.Entry(System.currentTimeMillis(), hikes, ideas)
         }
@@ -465,7 +468,8 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
         (dur < 0 || hh != null && when (dur) { 0 -> hh < 2; 1 -> hh in 2.0..4.0; 2 -> hh in 4.0..6.0; else -> hh > 6 }) &&
             (dplus < 0 || h.ascent != null && when (dplus) { 0 -> h.ascent < 500; 1 -> h.ascent in 500.0..1000.0; else -> h.ascent > 1000 }) &&
             (level == 0 || levelOf(h) == level) &&
-            (!loopOnly || h.loop == true)
+            (!loopOnly || h.loop == true) &&
+            (!lakeOnly || h.lake)
     }.let { l ->
         when (sort) {
             1 -> l.sortedBy { it.fromOrigin }
@@ -479,7 +483,7 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
     overlay.items = if (tab == 0) dayHikes else ideas
     overlay.origin = c?.let { GeoPoint(it.first, it.second) }
     overlay.radiusM = radiusKm * 1000.0
-    val loading = loadingOff || loadingOsm || loadingIdeas
+    val loading = loadingOff || loadingOsm || loadingIdeas || loadingC2c
     LaunchedEffect(dayHikes.size, ideas.size, tab, c) { mapRef?.invalidate() }
 
     val density = LocalDensity.current
@@ -558,7 +562,7 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
             if (loading) Surface(Modifier.align(Alignment.CenterEnd), shape = RoundedCornerShape(50), color = Color.White, shadowElevation = 3.dp) {
                 Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp))
-                    Text(when { loadingOff -> "Parcs…"; loadingOsm -> "Sentiers…"; else -> "Idées…" }, fontSize = 12.sp, maxLines = 1)
+                    Text(when { loadingOff -> "Parcs…"; loadingC2c -> "Camptocamp…"; loadingOsm -> "Sentiers…"; else -> "Idées…" }, fontSize = 12.sp, maxLines = 1)
                 }
             }
             if (moved == null && !loading && c != null) Text(
@@ -651,6 +655,7 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
                         label = { Text(if (sheetLevel == 2) "🗺 Voir la carte" else "☰ Agrandir la liste") })
                     if (tab == 0) {
                         listOf("Pertinence", "Proximité", "Durée").forEachIndexed { i, s -> FilterChip(selected = sort == i, onClick = { sort = i }, label = { Text(s) }) }
+                        FilterChip(selected = lakeOnly, onClick = { lakeOnly = !lakeOnly }, label = { Text("💧 Lacs") })
                         FilterChip(selected = loopOnly, onClick = { loopOnly = !loopOnly }, label = { Text("⟲ Boucles") })
                         FilterChip(selected = showFilters || dur >= 0 || dplus >= 0 || level > 0, onClick = { showFilters = !showFilters; if (showFilters && sheetLevel == 0) sheetLevel = 1 }, label = { Text("Filtres") })
                     }
@@ -680,7 +685,7 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
                         if (!loading && hikes.isNotEmpty() && filtered.isEmpty()) item { Text("Aucune rando ne correspond aux filtres.", color = Stone) }
                         if (!loading && c != null && hikes.isEmpty() && status == null)
                             item { Text("Aucune rando balisée trouvée ici : élargis le rayon ou regarde les Idées.", color = Stone) }
-                        item { Text("Sources : portails Geotrek des parcs et départements · © contributeurs OpenStreetMap (Waymarked Trails)", fontSize = 10.sp, color = Stone) }
+                        item { Text("Sources : portails Geotrek des parcs et départements · Camptocamp (CC BY-SA) · © contributeurs OpenStreetMap (Waymarked Trails)", fontSize = 10.sp, color = Stone) }
                     } else {
                         items(ideas, key = { it.key }) { h -> IdeaCard(h) { selected = h } }
                         item { Text("Buts de balade issus de Wikidata. Le tracé est calculé sur les sentiers depuis ta position, puis modifiable.", fontSize = 11.sp, color = Stone) }
@@ -700,7 +705,7 @@ private fun HikeCard(h: Trek, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(h.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
-                    (if (h.source == HikeSource.OFFICIAL) "★ " else "") + h.provider +
+                    (when (h.source) { HikeSource.OFFICIAL -> "★ "; HikeSource.C2C -> "▲ "; else -> "" }) + h.provider +
                         (h.departure.takeIf { it.isNotBlank() && it != "Boucle" }?.let { " · $it" } ?: ""),
                     fontSize = 11.sp, color = if (h.source == HikeSource.OFFICIAL) Forest else Stone, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -711,6 +716,7 @@ private fun HikeCard(h: Trek, onClick: () -> Unit) {
                     h.ascent?.let { StatChip("↗", "${it.toInt()} m", tint = UpColor.copy(alpha = 0.12f)) }
                     h.estHours?.let { StatChip("⏱", Effort.fmt(it)) }
                     if (h.loop == true) StatChip("⟲", "boucle")
+                    if (h.lake) StatChip("💧", "lac", tint = Color(0xFF1C7ED6).copy(alpha = 0.12f))
                 }
                 levelLabel(h)?.let { Text(it, fontSize = 11.sp, color = Stone, modifier = Modifier.padding(top = 2.dp)) }
             }
@@ -743,6 +749,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
     var error by remember { mutableStateOf<String?>(null) }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val ov = remember { RouteOverlay() }
+    var computed by remember { mutableStateOf(false) }
     BackHandler { onBack() }   // Retour : revient à la liste, pas à l'accueil
     LaunchedEffect(h.key) {
         try {
@@ -752,6 +759,21 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                         ?: throw IllegalStateException("tracé indisponible (${HikeFinder.lastError ?: "réseau ?"})"))
                     HikeSource.OFFICIAL -> HikeFinder.officialTrack(h.ref)?.let { Trails.addElevation(it) }
                         ?: throw IllegalStateException("tracé indisponible (${HikeFinder.lastError ?: "réseau ?"})")
+                    HikeSource.C2C -> {
+                        val d = if (h.track == null && h.goalLat == null) HikeFinder.c2cDetails(h.ref.toLong(), h.lat, h.lon) else h
+                        val tr = d?.track
+                        if (tr != null) Trails.addElevation(tr)
+                        else {
+                            // tracé non dessiné sur Camptocamp : chemin calculé sur les sentiers, du parking au but et retour
+                            val start = TP(h.lat, h.lon)
+                            val goal = TP(d?.goalLat ?: throw IllegalStateException("but inconnu"), d.goalLon!!)
+                            val go = Router.route(start, goal)
+                            val back = go.points.reversed()
+                            plan = Route(name = h.name, waypoints = listOf(start, goal, start), segments = listOf(go.points, back), segInfo = listOf(go.info, go.info))
+                            computed = true
+                            go.points + back.drop(1)
+                        }
+                    }
                     HikeSource.IDEA -> {
                         val start = origin?.let { TP(it.first, it.second) } ?: throw IllegalStateException("position inconnue")
                         val goal = TP(h.lat, h.lon)
@@ -798,7 +820,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
             if (pts == null && error == null) Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(16.dp), color = Color.White, shadowElevation = 4.dp) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp); Spacer(Modifier.width(10.dp))
-                    Text(if (h.source == HikeSource.IDEA) "Calcul du chemin…" else "Chargement du tracé…")
+                    Text(if (h.source == HikeSource.IDEA || h.source == HikeSource.C2C && h.track == null) "Calcul du chemin…" else "Chargement du tracé…")
                 }
             }
         }
@@ -828,6 +850,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                             Text(if (h.source == HikeSource.IDEA) "Aller-retour depuis ${o.third} : tu pourras déplacer le départ dans le planificateur."
                                 else "Départ à ${Geo.fmtKm(minOf(st, h.fromOrigin))} de ${o.third}", fontSize = 12.sp, color = Stone)
                         }
+                        if (computed) Text("Tracé calculé sur les sentiers (parking → but → retour) : Camptocamp ne fournit pas le tracé exact. Vérifie-le et ajuste-le dans le planificateur.", fontSize = 12.sp, color = Color(0xFFE8590C))
                         if (d > 45_000) Text("Itinéraire de plusieurs jours : pense à n'importer qu'une étape.", fontSize = 12.sp, color = Color(0xFFE8590C))
                     }
                     if (h.departure.isNotBlank() && h.departure != "Boucle") Text("🅿️ Départ : ${h.departure}", fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
@@ -840,6 +863,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                     Text(when (h.source) {
                         HikeSource.OFFICIAL -> "Données : ${h.provider} (Geotrek)"
                         HikeSource.OSM -> "Données © contributeurs OpenStreetMap · Waymarked Trails"
+                        HikeSource.C2C -> "Données : Camptocamp (CC BY-SA)" + if (computed) " · chemin : BRouter / OpenStreetMap" else ""
                         HikeSource.IDEA -> "But : Wikidata · chemin : BRouter / OpenStreetMap"
                     }, fontSize = 10.sp, color = Stone, modifier = Modifier.padding(top = 4.dp))
                 }
@@ -853,7 +877,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                         RouteStore(ctx).save(r)
                         Toast.makeText(ctx, "Ajouté à tes itinéraires", Toast.LENGTH_SHORT).show()
                         onImported(r)
-                    }, modifier = Modifier.weight(1f)) { Text(if (h.source == HikeSource.IDEA) "Planifier" else "Importer", fontWeight = FontWeight.Bold, maxLines = 1) }
+                    }, modifier = Modifier.weight(1f)) { Text(if (plan != null) "Planifier" else "Importer", fontWeight = FontWeight.Bold, maxLines = 1) }
                 }
             }
         }

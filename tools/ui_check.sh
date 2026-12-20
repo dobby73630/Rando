@@ -87,6 +87,14 @@ adb shell input swipe 700 900 300 700 700; sleep 3; shot 16_carte_deplacee
 tap_text "Chercher ici"; sleep 30; shot 17_chercher_ici
 adb shell input swipe 540 850 541 851 1500; sleep 30; shot 18_appui_long
 
+# ---- lacs de Forclaz (Camptocamp) : liste, filtre Lacs, fiche avec tracé calculé
+adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 45.6578 --ed lon 6.7039 --es label "Lacs de Forclaz"
+sleep 40; shot 26_forclaz
+tap_text "Lacs"; sleep 2; shot 27_forclaz_filtre_lacs
+tap_text "Forclaz (les 5"; sleep 25; shot 28_forclaz_fiche
+adb shell input keyevent KEYCODE_BACK; sleep 3
+tap_text "Lacs"; sleep 1
+
 # ---- écran Partage : saisie, enregistrement automatique, SMS de test
 adb shell am force-stop fr.cedric.rando; sleep 2
 adb shell am start -n fr.cedric.rando/.MainActivity; sleep 20; shot 19_demarrage_appli
