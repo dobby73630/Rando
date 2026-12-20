@@ -93,7 +93,7 @@ h=$(pos_desc "Poignée"); [ -n "$h" ] && adb shell input swipe ${h% *} ${h#* } $
 h=$(pos_desc "Poignée"); [ -n "$h" ] && adb shell input swipe ${h% *} ${h#* } ${h% *} 1300 500; sleep 3; shot 07d_panneau_moitie
 tap_text "Idées"; sleep 3; shot 08_idees
 tap_text "Randos"; sleep 2
-tap_text "Parc naturel"; sleep 15; shot 09_fiche
+find_tap "Parc naturel"; sleep 15; shot 09_fiche
 adb shell input swipe 540 500 250 300 600; sleep 4; shot 10_fiche_carte_glissee
 adb shell input swipe 540 1900 540 1300 500; sleep 2; shot 10b_fiche_defilee
 adb shell input keyevent KEYCODE_BACK; sleep 4; shot 11_retour_liste
