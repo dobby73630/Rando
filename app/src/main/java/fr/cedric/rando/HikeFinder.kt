@@ -150,7 +150,7 @@ object HikeFinder {
         return x.intersect(y).size.toDouble() / minOf(x.size, y.size) >= 0.6
     }
 
-    fun stripHtml(s: String): String = (if (s == "null") "" else s).replace(Regex("<[^>]*>"), " ")
+    fun stripHtml(s: String): String = (if (s == "null") "" else s).replace('\u00A0', ' ').replace('\u202F', ' ').replace(Regex("<[^>]*>"), " ")
         .replace("&nbsp;", " ").replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", "\"")
         .replace("&agrave;", "à").replace("&eacute;", "é").replace("&egrave;", "è").replace("&ecirc;", "ê")
         .replace("&ccedil;", "ç").replace("&ocirc;", "ô").replace("&acirc;", "â").replace("&icirc;", "î")

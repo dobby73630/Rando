@@ -17,7 +17,8 @@ pos_text() {
 import re,sys
 x=open('/tmp/ui.xml',encoding='utf-8').read()
 for m in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',x):
-    if sys.argv[1].lower() in m.group(1).lower():
+    import html
+    if sys.argv[1].lower() in html.unescape(m.group(1)).replace('\xa0',' ').replace('\u202f',' ').lower():
         a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
 PY
 }
@@ -27,7 +28,8 @@ pos_desc() {
 import re,sys
 x=open('/tmp/ui.xml',encoding='utf-8').read()
 for m in re.finditer(r'<node [^>]*?content-desc="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',x):
-    if sys.argv[1].lower() in m.group(1).lower():
+    import html
+    if sys.argv[1].lower() in html.unescape(m.group(1)).replace('\xa0',' ').replace('\u202f',' ').lower():
         a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
 PY
 }
@@ -57,7 +59,8 @@ tap_text() {   # touche le 1er élément dont le texte contient $1
 import re,sys
 x=open('/tmp/ui.xml',encoding='utf-8').read()
 for m in re.finditer(r'<node [^>]*?text="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',x):
-    if sys.argv[1].lower() in m.group(1).lower():
+    import html
+    if sys.argv[1].lower() in html.unescape(m.group(1)).replace('\xa0',' ').replace('\u202f',' ').lower():
         a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
 PY
 )
