@@ -55,7 +55,14 @@ class HikeFinderLiveTest {
             val (hk, _) = HikeFinder.search(45.6578, 6.7039, 5000.0)
             println("\n### Lacs de Forclaz (73), 5 km : ${hk.size} randos, ${hk.count { it.lake }} avec lac")
             hk.take(15).forEach { println(line(it)) }
-            if (hk.none { it.name.contains("Forclaz", true) }) failures.add("Forclaz : la rando des lacs de Forclaz est introuvable")
+            val fz = hk.firstOrNull { it.name.contains("Lacs de Forclaz", true) }
+            if (fz == null) failures.add("Forclaz : la rando des lacs de Forclaz est introuvable")
+            else {
+                // le but doit être les lacs (45.659, 6.697), à moins de 300 m
+                val g = if (fz.goalLat != null) Geo.dist(fz.goalLat!!, fz.goalLon!!, 45.6589, 6.6969) else 9e9
+                println("  but de « ${fz.name} » à ${g.toInt()} m des lacs ; départ ${fz.departure}")
+                if (g > 300) failures.add("Forclaz : le but calculé n'est pas aux lacs (${g.toInt()} m)")
+            }
             hk.filter { it.name.contains("N202") || it.name.contains("projet", true) }.forEach { failures.add("Forclaz : itinéraire parasite ${it.name}") }
             hk.filter { it.fromOrigin > 5001 }.forEach { failures.add("Forclaz : départ hors rayon ${it.name}") }
             hk.filter { it.source == HikeSource.C2C }.forEach { h ->

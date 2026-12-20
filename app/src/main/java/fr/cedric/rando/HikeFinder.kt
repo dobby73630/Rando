@@ -412,11 +412,15 @@ object HikeFinder {
             val nm = w.optJSONArray("locales")?.let { l -> if (l.length() > 0) l.getJSONObject(0).optString("title") else "" } ?: ""
             Wp(w.optString("waypoint_type"), w.optDouble("elevation").takeIf { !it.isNaN() }, pointOf(w.optJSONObject("geometry")?.optString("geom")), nm)
         }
-        val main = list.firstOrNull { it.p != null && goal != null && Geo.dist(it.p, goal) < 50 } ?: list.firstOrNull { it.type != "access" }
+        // le but = le point d'arrivée déclaré (main_waypoint_id), pas le point « moyen » de l'itinéraire
+        val mainId = o.optLong("main_waypoint_id")
+        val mainWp = (0 until wps.length()).map { wps.getJSONObject(it) }.firstOrNull { it.optLong("document_id") == mainId }
+            ?.let { pointOf(it.optJSONObject("geometry")?.optString("geom")) }
+        val target = mainWp ?: list.filter { it.type != "access" && it.p != null }.maxByOrNull { it.ele ?: 0.0 }?.p ?: goal
         // départ : le parking dont l'altitude colle le mieux au point bas de l'itinéraire, sinon le plus proche du but
         val eMin = o.optDouble("elevation_min").takeIf { !it.isNaN() }
         val access = list.filter { it.type == "access" && it.p != null }.minByOrNull { a ->
-            if (eMin != null && a.ele != null) kotlin.math.abs(a.ele - eMin) else Geo.dist(a.p!!, goal ?: a.p)
+            if (eMin != null && a.ele != null) kotlin.math.abs(a.ele - eMin) else Geo.dist(a.p!!, target ?: a.p)
         }
         val start = track?.let { t -> listOf(t.first(), t.last()).minBy { Geo.dist(lat, lon, it.lat, it.lon) } } ?: access?.p ?: return null
         val types = o.optJSONArray("route_types")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
@@ -438,7 +442,7 @@ object HikeFinder {
             photo = img, provider = "Camptocamp", webUrl = "https://www.camptocamp.org/routes/$id/fr",
             elevation = o.optDouble("elevation_max").takeIf { !it.isNaN() },
             track = track, ref = id.toString(),
-            goalLat = goal?.lat, goalLon = goal?.lon,
+            goalLat = target?.lat, goalLon = target?.lon,
             lake = LAKE.containsMatchIn(title) || list.any { it.type == "lake" },
         )
     }
