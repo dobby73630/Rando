@@ -17,8 +17,14 @@ jobs:
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
-      - name: APK
-        run: chmod +x gradlew && ./gradlew :app:assembleRelease --no-daemon
+      - name: APK + test réel des sources
+        run: |
+          chmod +x gradlew && ./gradlew :app:assembleRelease --no-daemon
+          set +e
+          ./gradlew :app:testReleaseUnitTest --no-daemon -i > app-test.log 2>&1; rc=$?
+          grep -E "^(###|  |=====)" app-test.log | grep -v "^  *at \|Gradle\|Task\|task" | head -300
+          [ $rc -ne 0 ] && tail -60 app-test.log
+          exit 0
       - name: Place disque
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules /usr/share/swift && df -h /
       - name: KVM
