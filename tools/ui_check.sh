@@ -31,6 +31,12 @@ for m in re.finditer(r'<node [^>]*?content-desc="([^"]*)"[^>]*?bounds="\[(\d+),(
         a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
 PY
 }
+find_tap() {   # fait défiler la liste jusqu'à trouver $1, puis le touche
+  for k in 1 2 3 4 5 6; do
+    p=$(pos_text "$1"); if [ -n "$p" ]; then adb shell input tap $p; echo "find_tap '$1' -> $p"; return 0; fi
+    adb shell input swipe 540 2000 540 1500 400; sleep 2
+  done; echo "find_tap '$1' : introuvable"; return 1
+}
 tap_exact() {  # touche l'élément dont le texte est exactement $1
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml /tmp/ui.xml >/dev/null 2>&1
   xy=$(python3 - "$1" <<'PY'
@@ -107,11 +113,8 @@ sleep 40; shot 26_forclaz
 pos=$(pos_text "Pertinence"); y=${pos#* }
 [ -n "$pos" ] && adb shell input swipe 1000 $y 300 $y 300; sleep 2
 tap_exact "Lacs"; sleep 2; shot 27_forclaz_filtre_lacs
-tap_text "Forclaz (les 5"; sleep 25; shot 28_forclaz_fiche
-adb shell input swipe 540 1900 540 1400 400; sleep 2; shot 28b_forclaz_fiche_bas
-adb shell input keyevent KEYCODE_BACK; sleep 3
-tap_text "Combe Neuve"; sleep 25; adb shell input swipe 540 1900 540 1400 400; sleep 2; shot 29_combe_neuve_ecart
-adb shell input keyevent KEYCODE_BACK; sleep 3
+find_tap "Lacs de Forclaz" && { sleep 25; shot 28_forclaz_fiche; adb shell input swipe 540 1900 540 1400 400; sleep 2; shot 28b_forclaz_fiche_bas; adb shell input keyevent KEYCODE_BACK; sleep 3; }
+find_tap "Combe Neuve" && { sleep 25; adb shell input swipe 540 1900 540 1400 400; sleep 2; shot 29_combe_neuve_ecart; adb shell input keyevent KEYCODE_BACK; sleep 3; }
 tap_exact "Lacs"; sleep 1
 
 # ---- écran Partage : saisie, enregistrement automatique, SMS de test
