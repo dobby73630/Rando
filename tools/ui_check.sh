@@ -33,8 +33,9 @@ for m in re.finditer(r'<node [^>]*?content-desc="([^"]*)"[^>]*?bounds="\[(\d+),(
         a,b,c,d=map(int,m.groups()[1:]); print((a+c)//2,(b+d)//2); break
 PY
 }
-find_tap() {   # fait défiler la liste jusqu'à trouver $1, puis le touche
-  for k in 1 2 3 4 5 6; do
+find_tap() {   # remonte en haut de la liste, puis la fait défiler jusqu'à trouver $1
+  for k in 1 2 3 4; do adb shell input swipe 540 1500 540 2100 300; sleep 1; done
+  for k in 1 2 3 4 5 6 7 8; do
     p=$(pos_text "$1"); if [ -n "$p" ]; then adb shell input tap $p; echo "find_tap '$1' -> $p"; return 0; fi
     adb shell input swipe 540 2000 540 1500 400; sleep 2
   done; echo "find_tap '$1' : introuvable"; return 1
