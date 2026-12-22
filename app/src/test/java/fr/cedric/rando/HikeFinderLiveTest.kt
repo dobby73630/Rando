@@ -69,6 +69,12 @@ class HikeFinderLiveTest {
                 if (h.track == null && h.goalLat == null) failures.add("Forclaz : ni tracé ni but pour ${h.name}")
             }
         }
+        // Nouveaux portails : Vanoise (Pralognan), Vercors, Jura — au moins 10 randos officielles chacun
+        for ((nm, ll) in listOf("Pralognan (73)" to (45.381 to 6.721), "Vercors (38)" to (45.072 to 5.553), "Jura · Les Rousses (39)" to (46.485 to 6.063))) {
+            val off = HikeFinder.official(ll.first, ll.second, 10_000.0)
+            println("### $nm : ${off.size} randos officielles (" + off.map { it.provider }.distinct().joinToString() + ")")
+            if (off.size < 10) failures.add("$nm : seulement ${off.size} randos officielles")
+        }
         println("\n=========== BILAN : " + if (failures.isEmpty()) "TOUT EST OK" else "${failures.size} ÉCHEC(S)")
         failures.forEach { println("  ✗ $it") }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())

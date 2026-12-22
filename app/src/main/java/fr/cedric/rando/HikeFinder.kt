@@ -74,14 +74,29 @@ object HikeFinder {
     /** Portails Geotrek dont l'API v2 est publique (vérifiés par tools/build_geotrek_registry.py). */
     data class Portal(val api: String, val name: String, val west: Double, val south: Double, val east: Double, val north: Double)
 
-    val PORTALS = listOf(
-        Portal("https://geotrek.parcdesbauges.com/api/v2", "Parc naturel régional du Massif des Bauges", 5.91, 45.495, 6.421, 45.902),
-        Portal("https://geotrek-admin.ecrins-parcnational.fr/api/v2", "Parc national des Écrins", 5.857, 44.432, 6.816, 45.1),
+    val PORTALS = listOf(   // 22 portails, ~9 900 randos (tools/discover_geotrek.py, 22/12/2026)
         Portal("https://admin-pnrgca.openig.org/api/v2", "Grands Causses · Aubrac · Aveyron", 1.924, 43.67, 3.924, 45.033),
+        Portal("https://geotrek-cd05-aggregator.makina-corpus.net/api/v2", "Hautes-Alpes (Alpes Rando)", 5.275, 43.926, 7.049, 45.12),
+        Portal("https://geotrek-cd39-aggregator.makina-corpus.net/api/v2", "Jura (Jura Outdoor)", 5.335, 46.261, 6.94, 47.51),
+        Portal("https://geotrek-admin.ecrins-parcnational.fr/api/v2", "Parc national des Écrins", 5.857, 44.432, 6.816, 45.1),
+        Portal("https://admin-rando.loire-atlantique.fr/api/v2", "Loire-Atlantique", -2.549, 46.928, -0.931, 47.795),
         Portal("https://geotrek65admin.openig.org/api/v2", "Hautes-Pyrénées", -0.283, 42.713, 0.634, 43.267),
+        Portal("https://geotrek-agg.parc-livradois-forez.org/api/v2", "Livradois-Forez et Auvergne", 3.231, 44.648, 4.156, 46.121),
+        Portal("https://admin.cheminsdesparcs.fr/api/v2", "Parcs naturels de Provence-Alpes-Côte d'Azur", 4.427, 43.195, 7.163, 44.855),
+        Portal("https://geotrek-admin.cevennes-parcnational.net/api/v2", "Parc national des Cévennes", 3.208, 43.954, 4.2, 44.727),
+        Portal("https://geotrek-aggr.gard.fr/api/v2", "Gard", 3.297, 43.484, 4.793, 44.583),
+        Portal("https://geo.pnr-vercors.fr/api/v2", "Parc naturel régional du Vercors", 4.774, 44.602, 5.768, 45.264),
+        Portal("https://geotrek-perche.makina-corpus.net/api/v2", "Parc naturel régional du Perche", 0.425, 48.138, 1.244, 48.741),
         Portal("https://admin-cd11.openig.org/api/v2", "Aude", 1.855, 42.739, 3.196, 43.474),
+        Portal("https://admin.escapade62.fr/api/v2", "Pas-de-Calais", 1.579, 49.895, 3.138, 51.004),
+        Portal("https://adminrando.vanoise.com/api/v2", "Vanoise (Tarentaise · Maurienne)", 6.203, 45.09, 7.143, 45.697),
         Portal("https://admin48.openig.org/api/v2", "Lozère", 3.215, 44.179, 3.888, 44.979),
+        Portal("https://geotrek.parcdesbauges.com/api/v2", "Parc naturel régional du Massif des Bauges", 5.91, 45.495, 6.421, 45.902),
+        Portal("https://geotrek-admin.haute-vienne.fr/api/v2", "Haute-Vienne", 1.286, 45.404, 1.946, 45.922),
+        Portal("https://geotrek.guadeloupe-parcnational.fr/api/v2", "Parc national de la Guadeloupe", -61.794, 15.873, -61.017, 16.486),
+        Portal("https://geotrek.parc-vosges-nord.fr/api/v2", "Parc naturel régional des Vosges du Nord", 7.028, 48.741, 7.95, 49.145),
         Portal("https://admin-ccphg.openig.org/api/v2", "Haute-Garonne (Comminges)", 0.46, 42.721, 0.908, 43.07),
+        Portal("https://geotrek-admin.reunion-parcnational.fr/api/v2", "Parc national de La Réunion", 55.346, -21.367, 55.83, -20.898),
     )
 
     // ------------------------------------------------------------------ HTTP
