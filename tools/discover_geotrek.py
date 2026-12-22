@@ -56,7 +56,7 @@ for pat in ["%geotrek%","%.openig.org"]:
             print("crt.sh",pat,"ok",flush=True); break
         except Exception as e: print("crt.sh",pat,e); time.sleep(5)
 for h in ["https://geotrek-admin.ecrins-parcnational.fr","https://geotrek.parcdesbauges.com","https://admin-pnrgca.openig.org","https://geotrek65admin.openig.org","https://admin-cd11.openig.org","https://admin48.openig.org","https://admin-ccphg.openig.org"]: hosts.add(h)
-hosts={h.rstrip("/") for h in hosts if "makina" not in h}
+hosts={h.rstrip("/") for h in hosts if not h.endswith(("makina-corpus.com","makina-corpus.net")) or "aggregator" in h or "geotrek-" in h}
 print("hôtes à tester:",len(hosts),flush=True)
 def test(h):
     try:
