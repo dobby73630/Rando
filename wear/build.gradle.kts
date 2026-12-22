@@ -20,8 +20,8 @@ android {
         applicationId = "fr.cedric.rando"
         minSdk = 30
         targetSdk = 34
-        versionCode = 28
-        versionName = "1.11"
+        versionCode = 29
+        versionName = "1.12"
     }
 
     signingConfigs {
@@ -71,6 +71,9 @@ dependencies {
     implementation("androidx.wear:wear:1.3.0")
     implementation("androidx.wear:wear-ongoing:1.0.0")
     implementation("androidx.wear:wear-input:1.1.0")
+    implementation("androidx.wear.tiles:tiles:1.4.1")
+    implementation("androidx.wear.protolayout:protolayout:1.2.1")
+    implementation("com.google.guava:guava:33.3.1-android")
     implementation("androidx.fragment:fragment-ktx:1.8.5")
 
     testImplementation("junit:junit:4.13.2")

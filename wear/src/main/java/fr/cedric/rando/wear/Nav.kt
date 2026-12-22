@@ -424,7 +424,7 @@ object Nav {
     }
 
     /** Ton rythme comparé aux temps « panneaux » (1.0 = pile le temps des panneaux, pauses comprises). */
-    private fun paceRatio(r: ActiveRoute, p: Progress): Double {
+    fun paceRatio(r: ActiveRoute, p: Progress): Double {
         val doneH = Effort.hours(p.done, r.cumUp[p.index], r.cumDown[p.index])
         val elapsedH = stats.value.elapsedMs / 3600_000.0
         return if (p.done > 800 && elapsedH > 0.25 && doneH > 0.05) (elapsedH / doneH).coerceIn(0.5, 2.5) else 1.0
@@ -436,6 +436,16 @@ object Nav {
         val p = progress.value ?: return null
         val n = r.n
         val h = Effort.hours(p.totalRemaining, r.cumUp[n - 1] - r.cumUp[p.index], r.cumDown[n - 1] - r.cumDown[p.index])
+        return System.currentTimeMillis() + (h * paceRatio(r, p) * 3600_000).toLong()
+    }
+
+    /** Heure de passage estimée à une distance donnée le long du tracé (page « À venir »). */
+    fun etaAt(dist: Double): Long? {
+        val r = route.value ?: return null
+        val p = progress.value ?: return null
+        var j = p.index
+        while (j < r.n - 1 && r.cum[j] < dist) j++
+        val h = Effort.hours((dist - p.done).coerceAtLeast(0.0), (r.cumUp[j] - r.cumUp[p.index]).coerceAtLeast(0.0), (r.cumDown[j] - r.cumDown[p.index]).coerceAtLeast(0.0))
         return System.currentTimeMillis() + (h * paceRatio(r, p) * 3600_000).toLong()
     }
 
@@ -690,6 +700,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         Nav.profile = Profile.load(this)
         Nav.voiceOn = getSharedPreferences("nav", MODE_PRIVATE).getBoolean("voice", true)
         Nav.resetStats()
+        Battery.reset(); Storm.reset(); SafetyMonitor.reset(); Marks.clear()
         tts = android.speech.tts.TextToSpeech(this) { st ->
             if (st == android.speech.tts.TextToSpeech.SUCCESS) {
                 tts?.language = java.util.Locale.FRANCE
@@ -710,6 +721,10 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         sm.getDefaultSensor(android.hardware.Sensor.TYPE_PRESSURE)?.let {
             sm.registerListener(this, it, 1_000_000)
         }
+        // détection de chute : 50 Hz, livré par paquets toutes les 2 s (économise la batterie)
+        if (SafetyMonitor.enabled(this)) sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)?.let {
+            sm.registerListener(this, it, 20_000, 2_000_000)
+        }
     }
 
     override fun onSensorChanged(e: android.hardware.SensorEvent) {
@@ -719,8 +734,52 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
                 if (v in 30..230 && e.accuracy != android.hardware.SensorManager.SENSOR_STATUS_UNRELIABLE &&
                     e.accuracy != android.hardware.SensorManager.SENSOR_STATUS_NO_CONTACT) Nav.onHeartRate(v)
             }
-            android.hardware.Sensor.TYPE_PRESSURE -> e.values.firstOrNull()?.let { Nav.onPressure(it) }
+            android.hardware.Sensor.TYPE_PRESSURE -> e.values.firstOrNull()?.let {
+                Nav.onPressure(it)
+                if (Storm.onPressure(it)) {
+                    vibrate(longArrayOf(0, 700, 300, 700, 300, 700))
+                    val msg = "⛈ Alerte orage : −${Storm.drop3h.toInt()} hPa en 3 h"
+                    Nav.message.value = msg to System.currentTimeMillis()
+                    Nav.speech.add("Attention, la pression chute rapidement, risque d'orage")
+                    flushSpeech()
+                }
+            }
+            android.hardware.Sensor.TYPE_ACCELEROMETER -> if (SafetyMonitor.onAccel(e.values[0], e.values[1], e.values[2])) onPrompt()
         }
+    }
+
+    // ---------- alerte chute / immobilité ----------
+    private val promptHandler = android.os.Handler(Looper.getMainLooper())
+    private val promptLoop = object : Runnable {
+        override fun run() {
+            val p = SafetyMonitor.prompt.value ?: run { getSystemService(NotificationManager::class.java).cancel(ALERT_ID); return }
+            SafetyMonitor.tick(this@NavService)
+            if (!p.sent) vibrate(longArrayOf(0, 500, 200, 500))
+            promptHandler.postDelayed(this, if (p.sent) 15_000 else 5_000)
+        }
+    }
+
+    private fun onPrompt() {
+        Nav.say("Tout va bien ? Touchez l'écran pour répondre.")
+        flushSpeech()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_ALERT, "Alerte chute", NotificationManager.IMPORTANCE_HIGH))
+        val open = PendingIntent.getActivity(this, 7,
+            Intent(this, MapActivity::class.java).putExtra("pack", Nav.packId).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val ok = PendingIntent.getService(this, 8, Intent(this, NavService::class.java).setAction(ACTION_OK), PendingIntent.FLAG_IMMUTABLE)
+        nm.notify(ALERT_ID, NotificationCompat.Builder(this, CH_ALERT)
+            .setSmallIcon(R.drawable.ic_nav)
+            .setContentTitle("Tout va bien ?")
+            .setContentText(SafetyMonitor.prompt.value?.reason ?: "")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setFullScreenIntent(open, true)
+            .addAction(0, "Je vais bien", ok)
+            .setAutoCancel(true)
+            .build())
+        promptHandler.removeCallbacks(promptLoop)
+        promptHandler.post(promptLoop)
     }
 
     override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
@@ -731,6 +790,12 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
 
     @SuppressLint("MissingPermission")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_OK) {
+            SafetyMonitor.dismiss(this)
+            getSystemService(NotificationManager::class.java).cancel(ALERT_ID)
+            if (Nav.packId == null) { stopSelf(); return START_NOT_STICKY }
+            return START_STICKY
+        }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH, "Navigation", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(
@@ -757,6 +822,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
             fgsTypes(),
         )
         startSensors()
+        RandoTile.refresh(this)
 
         lm = getSystemService(LocationManager::class.java)
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
@@ -784,8 +850,10 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         try {
             val client = LocationServices.getFusedLocationProviderClient(this)
             fused = client
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
-                .setMinUpdateIntervalMillis(1000L)
+            // mode GPS choisi sur la montre : précision (1 s) ou autonomie (5 s / 20 s)
+            val every = GpsMode.interval(GpsMode.get(this))
+            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, every)
+                .setMinUpdateIntervalMillis(every)
                 .setWaitForAccurateLocation(false)
                 .build()
             client.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
@@ -798,7 +866,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
             }
         } catch (e: Exception) {
             fused = null
-            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper())
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, GpsMode.interval(GpsMode.get(this)), 0f, this, Looper.getMainLooper())
             lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)?.let {
                 if (System.currentTimeMillis() - it.time < 120_000) onLocationChanged(it)
             }
@@ -839,7 +907,13 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         }
         flushSpeech()
         LiveSync.maybeSend(this)
+        // sécurité et autonomie
+        if (location.hasAltitude()) Storm.onGpsAltitude(location.altitude, location.accuracy)
+        val now = System.currentTimeMillis()
+        if (now - lastBattery > 60_000) { lastBattery = now; Battery.sample(this) }
+        if (SafetyMonitor.enabled(this) && SafetyMonitor.onLocation(location.latitude, location.longitude)) onPrompt()
     }
+    private var lastBattery = 0L
 
     // ---------- voix ----------
     private var tts: android.speech.tts.TextToSpeech? = null
@@ -876,6 +950,10 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         if (::lm.isInitialized) lm.removeUpdates(this)
         fused?.removeLocationUpdates(fusedCallback)
         sensors?.unregisterListener(this)
+        promptHandler.removeCallbacks(promptLoop)
+        getSystemService(NotificationManager::class.java)?.cancel(ALERT_ID)
+        SafetyMonitor.reset()
+        RandoTile.refresh(this)
         runCatching { tts?.shutdown() }
         super.onDestroy()
     }
@@ -884,6 +962,9 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         const val CH = "nav"
         const val NOTIF_ID = 42
 
+        const val ACTION_OK = "fr.cedric.rando.SAFETY_OK"
+        private const val CH_ALERT = "alert"
+        private const val ALERT_ID = 77
         fun start(ctx: Context) = ContextCompat.startForegroundService(ctx, Intent(ctx, NavService::class.java))
         fun stop(ctx: Context) = ctx.stopService(Intent(ctx, NavService::class.java))
     }

@@ -36,6 +36,12 @@ object HikeStore {
             put("ascent", st.ascent); put("descent", st.descent)
             put("avgBpm", st.avgBpm); put("maxBpm", st.maxBpm)
             put("kcal", st.kcal.toInt())
+            // points marqués pendant la rando
+            put("marks", JSONArray().apply {
+                synchronized(Marks.list) { Marks.list.toList() }.forEach { m ->
+                    put(JSONArray().apply { put(m.t); put(m.lat); put(m.lon); if (m.ele == null) put(JSONObject.NULL) else put(Math.round(m.ele)); put(m.name) })
+                }
+            })
             put("samples", JSONArray().apply {
                 samples.forEach { s ->
                     put(JSONArray().apply {
@@ -56,23 +62,27 @@ object HikeStore {
     fun markSent(ctx: Context, id: String) {
         if (id.contains("/") || id.contains("..")) return
         File(dir(ctx), "$id.json").delete()
+        // le téléphone l'a : on retire aussi la donnée synchronisée
+        runCatching {
+            Wearable.getDataClient(ctx.applicationContext)
+                .deleteDataItems(android.net.Uri.Builder().scheme("wear").path(PATH_HIKE + id).build())
+        }
     }
 
-    /** Envoie au téléphone les randos pas encore confirmées. */
+    /**
+     * Envoie au téléphone les randos pas encore confirmées, en données synchronisées : Android les
+     * livre tout seul dès que le téléphone est de nouveau à portée (même si l'appli est fermée).
+     */
     fun push(ctx: Context) {
         val app = ctx.applicationContext
         scope.launch {
-            runCatching {
-                val files = dir(app).listFiles { f -> f.name.endsWith(".json") } ?: return@runCatching
-                if (files.isEmpty()) return@runCatching
-                val node = Wearable.getNodeClient(app).connectedNodes.await().firstOrNull() ?: return@runCatching
-                val ch = Wearable.getChannelClient(app)
-                for (f in files) {
-                    val c = ch.openChannel(node.id, PATH_HIKE + f.name).await()
-                    val out = ch.getOutputStream(c).await()
-                    f.inputStream().use { it.copyTo(out) }
-                    out.flush(); out.close()
-                }
+            val files = dir(app).listFiles { f -> f.name.endsWith(".json") } ?: return@launch
+            for (f in files) runCatching {
+                val req = com.google.android.gms.wearable.PutDataMapRequest.create(PATH_HIKE + f.name.removeSuffix(".json")).apply {
+                    dataMap.putAsset("json", com.google.android.gms.wearable.Asset.createFromBytes(f.readBytes()))
+                    dataMap.putLong("size", f.length())
+                }.asPutDataRequest().setUrgent()
+                Wearable.getDataClient(app).putDataItem(req).await()
             }
         }
     }

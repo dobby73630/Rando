@@ -60,25 +60,36 @@ class MapActivity : ComponentActivity(), SensorEventListener {
         // rando libre (découverte) : pas d'itinéraire, avec ou sans fond de carte
         val free = intent.getBooleanExtra("free", false) || id?.startsWith("free-") == true
         val base = id?.let { PackStore.get(this, it) }
-        val pack = base ?: if (free) Pack(
+        val pack0 = base ?: if (free) Pack(
             id = "free", name = "Rando libre", created = System.currentTimeMillis(), layers = emptyList(),
             bbox = null, route = emptyList(), distance = 0.0, ascent = 0.0, dir = filesDir,
         ) else null
-        if (pack == null) {
-            Toast.makeText(this, "Carte introuvable", Toast.LENGTH_SHORT).show()
+        if (pack0 == null) {
+            Toast.makeText(this, "Itinéraire introuvable", Toast.LENGTH_SHORT).show()
             finish(); return
         }
+        // itinéraire synchronisé ou rando libre : points d'intérêt et chemins hors ligne des cartes de la zone
+        val pack = runCatching { CourseStore.enrich(this, pack0) }.getOrDefault(pack0)
         lifecycle.addObserver(ambient)
         hikeName = if (free) "Découverte" + (base?.let { " · ${it.name}" } ?: "") else pack.name
         LiveSync.hikeName = hikeName
         if (free) { if (Nav.packId?.startsWith("free-") != true) Nav.setRoute("free-" + System.currentTimeMillis(), emptyList()) }
         else Nav.setRoute(pack.id, pack.route)
 
+        UiTest.prompt(intent)
         WearRouter.ctx = applicationContext
         OfflineRouter.file = pack.graphFile
         map = TopoMapView(this)
         map.setPack(pack)
-        map.onQuit = { finish() }
+        map.onQuit = {
+            // résumé de la sortie (les stats sont encore là : elles sont remises à zéro à la fermeture)
+            val st = Nav.stats.value
+            if (st.walked >= 150) startActivity(Intent(this, SummaryActivity::class.java)
+                .putExtra("name", hikeName).putExtra("walked", st.walked).putExtra("elapsed", st.elapsedMs).putExtra("moving", st.movingMs)
+                .putExtra("up", st.ascent).putExtra("down", st.descent).putExtra("kcal", st.kcal.toInt())
+                .putExtra("avgBpm", st.avgBpm).putExtra("maxBpm", st.maxBpm).putExtra("marks", synchronized(Marks.list) { Marks.list.size }))
+            finish()
+        }
         map.onPlanned = { pts ->
             val np = PackStore.savePlanned(this, pack, pts)
             if (np.graphFile != null) OfflineRouter.file = np.graphFile

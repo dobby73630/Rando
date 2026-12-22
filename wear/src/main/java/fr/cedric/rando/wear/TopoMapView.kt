@@ -38,7 +38,7 @@ class TopoMapView(context: Context) : View(context) {
 
     // ---- données ----
     private var pack: Pack? = null
-    private var layers: List<Pair<PackLayer, MbTiles>> = emptyList()
+    private var layers: List<Pair<PackLayer, TileSet>> = emptyList()
     private var layerIdx = 0
     // coordonnées « monde » 0..1 (Web Mercator) du tracé actif, recalculées s'il change
     private var routeFor: ActiveRoute? = null
@@ -61,6 +61,9 @@ class TopoMapView(context: Context) : View(context) {
     private var dataPage = false
     /** Page « Montées » (ClimbPro). */
     private var climbPage = false
+    /** Page « À venir » (Up Ahead). */
+    private var aheadPage = false
+    private var basePois: List<WMark> = emptyList()
     private fun gradeColor(g: Double) = when {
         g < 0.05 -> 0xFF51CF66.toInt(); g < 0.08 -> 0xFFFCC419.toInt(); g < 0.12 -> 0xFFFF922B.toInt(); else -> 0xFFF03E3E.toInt()
     }
@@ -154,9 +157,23 @@ class TopoMapView(context: Context) : View(context) {
     fun setPack(p: Pack) {
         layers.forEach { it.second.close() }
         pack = p
-        pois = p.pois
-        layers = p.layers.mapNotNull { l ->
-            runCatching { l to MbTiles(java.io.File(p.dir, l.file)) }.getOrNull()
+        basePois = p.pois
+        pois = basePois + Marks.asPois()
+        // toutes les cartes installées sont assemblées par couche (IGN, OTM…) : la carte de ce paquet
+        // d'abord, puis les autres (cartes par région). Un itinéraire synchronisé sans carte s'affiche ainsi.
+        val others = runCatching { PackStore.all(context) }.getOrDefault(emptyList()).filter { it.id != p.id && it.layers.isNotEmpty() }
+        val keys = (p.layers.map { it.key } + others.flatMap { o -> o.layers.map { it.key } }).distinct()
+        layers = keys.mapNotNull { key ->
+            val srcs = ArrayList<Triple<PackLayer, BBox?, java.io.File>>()
+            p.layers.filter { it.key == key }.forEach { srcs.add(Triple(it, p.bbox, java.io.File(p.dir, it.file))) }
+            others.forEach { o -> o.layers.filter { it.key == key }.forEach { srcs.add(Triple(it, o.bbox, java.io.File(o.dir, it.file))) } }
+            val opened = srcs.filter { it.third.exists() }.distinctBy { runCatching { it.third.canonicalPath }.getOrDefault(it.third.path) }
+                .mapNotNull { s -> runCatching { Triple(s.first, s.second, MbTiles(s.third)) }.getOrNull() }
+            if (opened.isEmpty()) null else {
+                val f = opened.first().first
+                PackLayer(key, f.label, f.file, opened.minOf { it.first.minZ }, opened.maxOf { it.first.maxZ }) to
+                    TileSet(opened.map { it.second to it.third })
+            }
         }
         layerIdx = 0
         updateZoomLimits()
@@ -218,7 +235,9 @@ class TopoMapView(context: Context) : View(context) {
     // ---- dessin ----
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
+        SafetyMonitor.prompt.value?.let { drawPrompt(c, w, h, it); return }
         if (confirmStop) { drawConfirmStop(c, w, h); return }
+        if (aheadPage && !planning) { drawAheadPage(c, w, h); return }
         if (climbPage && !planning) { drawClimbPage(c, w, h); return }
         if (dataPage && !planning) { drawDataPage(c, w, h); return }
         c.drawColor(if (ambient) 0xFF000000.toInt() else bg)
@@ -238,6 +257,12 @@ class TopoMapView(context: Context) : View(context) {
         }
 
         drawHud(c, w, h)
+        // aucune carte installée pour cette zone : on le dit (sinon le fond vide intrigue)
+        if (layers.isEmpty() && !ambient && !controlsVisible) c.drawText("Pas de carte ici", w / 2, h * 0.81f, noMapPaint)
+    }
+
+    private val noMapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF8A8270.toInt(); textAlign = Paint.Align.CENTER; textSize = 13f * resources.displayMetrics.density
     }
 
     private fun drawTiles(c: Canvas, s: Double, radius: Float) {
@@ -274,7 +299,7 @@ class TopoMapView(context: Context) : View(context) {
         }
     }
 
-    private fun tile(db: MbTiles, z: Int, x: Int, y: Int): Bitmap? {
+    private fun tile(db: TileSet, z: Int, x: Int, y: Int): Bitmap? {
         val key = Geo.tileKey(z, x, y) // une seule couche en cache à la fois (vidé au changement)
         cache.get(key)?.let { return it }
         synchronized(missing) { if (key in missing || key in pending) return null; pending.add(key) }
@@ -535,6 +560,55 @@ class TopoMapView(context: Context) : View(context) {
         if (!ambient) scheduleTick()
     }
 
+    /** « Tout va bien ? » : gros bouton vert, compte à rebours avant l'alerte aux proches. */
+    private fun drawPrompt(c: Canvas, w: Float, h: Float, p: SafetyMonitor.Prompt) {
+        c.drawColor(0xFF2B0A0A.toInt())
+        val left = ((SafetyMonitor.COUNTDOWN_MS - (System.currentTimeMillis() - p.since)) / 1000).coerceAtLeast(0)
+        c.drawText(p.reason, w / 2, h * 0.20f, label)
+        c.drawText("Tout va bien ?", w / 2, h * 0.32f, Paint(value).apply { textSize = 38f })
+        c.drawCircle(w / 2, h * 0.56f, w * 0.17f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F9E44.toInt() })
+        c.drawText("Oui ✓", w / 2, h * 0.56f + 13f, Paint(value).apply { textSize = 36f })
+        val line = when {
+            !p.sent -> "Alerte aux proches dans $left s"
+            p.noPhone -> "⚠ Téléphone injoignable"
+            else -> "Alerte envoyée par SMS"
+        }
+        c.drawText(line, w / 2, h * 0.80f, Paint(label).apply { color = 0xFFFF8787.toInt() })
+        if (p.sent) c.drawText("Touche « Oui » pour l'annuler", w / 2, h * 0.87f, label)
+        main.postDelayed({ invalidate() }, 1000)
+    }
+
+    /** « À venir » : prochains points du tracé avec distance et heure de passage, autonomie. */
+    private fun drawAheadPage(c: Canvas, w: Float, h: Float) {
+        c.drawColor(0xFF000000.toInt())
+        c.drawText("À venir", w / 2, 50f, smallText)
+        val list = if (Nav.route.value == null) emptyList() else Ahead.list(basePois, 5)
+        if (list.isEmpty()) c.drawText(if (Nav.route.value == null) "Pas d'itinéraire" else "Rien de notable", w / 2, h * 0.40f, text)
+        val name = Paint(text).apply { textSize = 24f; textAlign = Paint.Align.LEFT }
+        val info = Paint(label).apply { textAlign = Paint.Align.RIGHT }
+        list.forEachIndexed { i, it ->
+            val y = h * 0.21f + i * h * 0.115f
+            // le cadran est rond : les lignes du haut et du bas sont plus étroites
+            val inset = if (i == 0 || i == 4) w * 0.16f else w * 0.10f
+            val right = w - inset
+            val eta = it.eta?.let { e -> timeFmt.format(Date(e)) } ?: ""
+            val rightTxt = Geo.fmtKm(it.dist) + if (eta.isNotEmpty()) " · $eta" else ""
+            val maxName = right - inset - info.measureText(rightTxt) - 44f
+            var n = it.name
+            while (n.length > 3 && name.measureText(n) > maxName) n = n.dropLast(2) + "…"
+            c.drawText(it.icon, inset + 14f, y + 22f, smallText)
+            c.drawText(n, inset + 32f, y + 22f, name)
+            c.drawText(rightTxt, right, y + 22f, info)
+        }
+        // autonomie et météo
+        val bat = Battery.percent.takeIf { it >= 0 }?.let { p -> "🔋 $p %" + (Battery.hoursLeft?.let { h -> " · ≈ ${h.toInt()} h" } ?: "") } ?: ""
+        val gps = "GPS " + GpsMode.labels[GpsMode.get(context)].lowercase(Locale.FRANCE)
+        c.drawText(listOf(bat, gps).filter { it.isNotEmpty() }.joinToString(" · "), w / 2, h * 0.82f, label)
+        if (Storm.drop3h >= 2) c.drawText("Pression −${"%.0f".format(Storm.drop3h)} hPa / 3 h", w / 2, h * 0.89f,
+            Paint(label).apply { color = if (Storm.drop3h >= 4) 0xFFFF6B6B.toInt() else 0xFFFFC078.toInt() })
+        if (!ambient) scheduleTick()
+    }
+
     private fun drawDataPage(c: Canvas, w: Float, h: Float) {
         c.drawColor(0xFF000000.toInt())
         val st = Nav.stats.value
@@ -682,6 +756,7 @@ class TopoMapView(context: Context) : View(context) {
                     "zout" -> "−"
                     "plan" -> "✎"
                     "data" -> "♥"
+                    "mark" -> "📍"
                     "pquit" -> "✕"
                     "undo" -> "↶"
                     "pmode" -> if (planTrails) "S" else "—"
@@ -720,6 +795,7 @@ class TopoMapView(context: Context) : View(context) {
             Btn("voice", w * 0.86f, h * 0.5f, r),
             Btn("center", w * 0.30f, h * 0.80f, r),
             Btn("orient", w * 0.5f, h * 0.88f, r),
+            Btn("mark", w * 0.5f, h * 0.67f, r),
         )
         if (layers.size > 1) list.add(Btn("layer", w * 0.70f, h * 0.80f, r))
         return list
@@ -743,6 +819,16 @@ class TopoMapView(context: Context) : View(context) {
             "plan" -> startPlanning()
             "data" -> { dataPage = true; controlsUntil = 0; invalidate(); return }
             "climb" -> { climbPage = true; controlsUntil = 0; invalidate(); return }
+            "mark" -> {
+                val f = Nav.fix.value
+                if (f == null) say("Pas encore de position GPS")
+                else {
+                    val m = Marks.add(f, Nav.stats.value.altitude)
+                    pois = basePois + Marks.asPois()
+                    say("📍 ${m.name} marqué")
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                }
+            }
             "pquit" -> { planning = false; planWps.clear(); planSegs.clear(); controlsUntil = 0; say("Planification annulée"); return }
             "undo" -> planUndo()
             "pmode" -> { planTrails = !planTrails; say(if (planTrails) "Suivre les sentiers" else "Ligne droite") }
@@ -774,7 +860,7 @@ class TopoMapView(context: Context) : View(context) {
         override fun onDown(e: MotionEvent) = true
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
-            if (dataPage || climbPage) return true
+            if (dataPage || climbPage || aheadPage || SafetyMonitor.prompt.value != null) return true
             follow = false
             // le déplacement à l'écran est tourné de l'angle de la carte
             val a = Math.toRadians(mapBearing.toDouble())
@@ -789,8 +875,10 @@ class TopoMapView(context: Context) : View(context) {
             // glisser vers le haut depuis le bas de l'écran : page de données
             if (planning || kotlin.math.abs(vy) < 1200 || kotlin.math.abs(vy) < kotlin.math.abs(vx)) return false
             // pages : carte ↑ données ↑ montées (glisser vers le haut), retour en glissant vers le bas
+            if (SafetyMonitor.prompt.value != null) return true
             when {
-                climbPage -> if (vy > 0) { climbPage = false; dataPage = true }
+                aheadPage -> if (vy > 0) { aheadPage = false; climbPage = true }
+                climbPage -> if (vy > 0) { climbPage = false; dataPage = true } else { climbPage = false; aheadPage = true }
                 dataPage -> if (vy < 0) { dataPage = false; climbPage = true } else dataPage = false
                 e1 != null && e1.y > height * 0.75f && vy < 0 -> dataPage = true
                 else -> return false
@@ -799,6 +887,16 @@ class TopoMapView(context: Context) : View(context) {
         }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            SafetyMonitor.prompt.value?.let {
+                // seul le gros bouton « Oui » répond : pas d'annulation par un effleurement accidentel
+                if (hypot(e.x - width / 2f, e.y - height * 0.56f) <= width * 0.20f) {
+                    SafetyMonitor.dismiss(context)
+                    (context.getSystemService(android.app.NotificationManager::class.java))?.cancel(77)
+                    say("Content que tout aille bien")
+                }
+                invalidate(); return true
+            }
+            if (aheadPage) { aheadPage = false; invalidate(); return true }
             if (confirmStop) {
                 val hit = stopButtons(width.toFloat(), height.toFloat()).firstOrNull { hypot(e.x - it.x, e.y - it.y) <= it.r * 1.2f }
                 when (hit?.id) {

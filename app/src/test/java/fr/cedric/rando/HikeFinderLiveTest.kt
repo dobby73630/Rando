@@ -75,6 +75,34 @@ class HikeFinderLiveTest {
             println("### $nm : ${off.size} randos officielles (" + off.map { it.provider }.distinct().joinToString() + ")")
             if (off.size < 10) failures.add("$nm : seulement ${off.size} randos officielles")
         }
+        // Données ouvertes de plaine : Tours, Clermont, Mulhouse, Toulouse — au moins 5 circuits chacun, avec tracé
+        for ((nm, ll) in listOf("Tours (37)" to (47.39 to 0.69), "Clermont (63)" to (45.78 to 3.08), "Mulhouse (68)" to (47.75 to 7.34), "Toulouse Est (31)" to (43.60 to 1.50))) {
+            val od = HikeFinder.openData(ll.first, ll.second, 15_000.0)
+            println("### $nm : ${od.size} circuits en données ouvertes"); od.take(5).forEach { println(line(it)) }
+            if (od.size < 5) failures.add("$nm : seulement ${od.size} circuits ouverts")
+            od.filter { (it.track?.size ?: 0) < 2 || it.fromOrigin > 15_001 }.forEach { failures.add("$nm : circuit invalide ${it.name}") }
+        }
+        // Lacs le long du tracé : à Forclaz il doit y avoir des lacs Wikidata
+        run {
+            val lakes = HikeFinder.lakesAround(45.6578, 6.7039, 5000.0)
+            println("### Lacs Wikidata autour de Forclaz : ${lakes.size}")
+            if (lakes.isEmpty()) failures.add("Forclaz : aucun lac Wikidata")
+        }
+        // Cache : aller-retour JSON sans perte
+        run {
+            val (hk, ideas) = HikeFinder.search(45.600, 6.140, 10_000.0)
+            (hk.take(30) + ideas.take(10)).forEach { h ->
+                val b = HikeFinder.fromJson(org.json.JSONObject(HikeFinder.toJson(h).toString()))
+                if (b == null || b.copy(track = null) != h.copy(track = null) || (h.track != null && (b.track?.size ?: 0) < 2))
+                    failures.add("Cache : ${h.name} mal restitué")
+            }
+            println("### Cache : ${hk.take(30).size + ideas.take(10).size} fiches relues")
+        }
+        // Durées des jeux ouverts
+        listOf("3h30" to 3.5, "01:00" to 1.0, "env. 1h45" to 1.75, "90 min" to 1.5, "2.5" to 2.5, "None" to null).forEach { (raw, want) ->
+            val got = HikeFinder.parseHours(raw)
+            if (want == null && got != null || want != null && (got == null || kotlin.math.abs(got - want) > 0.01)) failures.add("Durée « $raw » lue $got")
+        }
         println("\n=========== BILAN : " + if (failures.isEmpty()) "TOUT EST OK" else "${failures.size} ÉCHEC(S)")
         failures.forEach { println("  ✗ $it") }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())

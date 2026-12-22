@@ -210,6 +210,8 @@ class ReceiverService : WearableListenerService() {
                 LiveSync.force(); LiveSync.maybeSend(this)
             }
             ev.path == "/rando-profile" -> { Profile.save(this, String(ev.data)); Nav.profile = Profile.load(this) }
+            // le téléphone veut savoir quelles cartes sont sur la montre (pour proposer l'envoi léger)
+            ev.path == PATH_MAPS_REQ -> Wearable.getMessageClient(this).sendMessage(ev.sourceNodeId, PATH_MAPS, CourseStore.mapsJson(this).toByteArray())
             ev.path.startsWith(PATH_HIKE_ACK) -> HikeStore.markSent(this, ev.path.removePrefix(PATH_HIKE_ACK))
             // nouvel envoi d'un paquet : on repart de zéro
             ev.path.startsWith(PATH_RESET) -> safeDir(ev.path.removePrefix(PATH_RESET))?.let {
@@ -231,6 +233,38 @@ class ReceiverService : WearableListenerService() {
             }
         }
     }
+
+    /** Données synchronisées (livrées même si la montre était hors de portée au moment de l'envoi). */
+    override fun onDataChanged(events: com.google.android.gms.wearable.DataEventBuffer) {
+        for (e in events) {
+            val item = e.dataItem
+            val path = item.uri.path ?: continue
+            val node = item.uri.host ?: continue
+            when {
+                path.startsWith(PATH_COURSE) -> {
+                    val id = path.removePrefix(PATH_COURSE)
+                    if (id.isEmpty() || id.contains("/") || id.contains("..")) continue
+                    if (e.type == com.google.android.gms.wearable.DataEvent.TYPE_DELETED) { CourseStore.delete(this, id); continue }
+                    val json = readAsset(item, "json") ?: continue
+                    val p = CourseStore.save(this, id, json) ?: continue
+                    val (cov, map) = CourseStore.coverage(this, p.route)
+                    val ack = JSONObject().apply { put("coverage", cov); put("map", map ?: "") }.toString()
+                    Wearable.getMessageClient(this).sendMessage(node, PATH_COURSE_ACK + id, ack.toByteArray())
+                }
+                path == PATH_LIVEROUTE && e.type == com.google.android.gms.wearable.DataEvent.TYPE_CHANGED -> {
+                    val json = readAsset(item, "json") ?: continue
+                    LiveSync.receiveRoute(this, json.toByteArray())
+                }
+            }
+        }
+    }
+
+    private fun readAsset(item: com.google.android.gms.wearable.DataItem, key: String): String? = runCatching {
+        val map = com.google.android.gms.wearable.DataMapItem.fromDataItem(item).dataMap
+        val asset = map.getAsset(key) ?: return null
+        val fd = com.google.android.gms.tasks.Tasks.await(Wearable.getDataClient(this).getFdForAsset(asset), 30, java.util.concurrent.TimeUnit.SECONDS)
+        fd.inputStream.use { String(it.readBytes()) }
+    }.getOrNull()
 
     override fun onChannelOpened(channel: ChannelClient.Channel) {
         val t = target(channel) ?: return

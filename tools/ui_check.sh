@@ -121,10 +121,22 @@ find_tap "Lacs de Forclaz" && { sleep 25; shot 28_forclaz_fiche; adb shell input
 find_tap "Combe Neuve" && { sleep 25; adb shell input swipe 540 1900 540 1400 400; sleep 2; shot 29_combe_neuve_ecart; adb shell input keyevent KEYCODE_BACK; sleep 3; }
 tap_exact "Lacs"; sleep 1
 
+# ---- plaine : données ouvertes de Tours Métropole
+adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 47.39 --ed lon 0.69 --es label Tours
+sleep 35; shot 30_tours
+find_tap "Tours Métropole" && { sleep 12; shot 31_tours_fiche; adb shell input keyevent KEYCODE_BACK; sleep 3; }
+# ---- relance : affichage instantané depuis le cache
+adb shell am force-stop fr.cedric.rando; sleep 1
+adb shell am start -n fr.cedric.rando/.MainActivity --es open discover --ed lat 47.39 --ed lon 0.69 --es label Tours
+sleep 4; shot 32_tours_cache_4s
+
 # ---- écran Partage : saisie, enregistrement automatique, SMS de test
 adb shell am force-stop fr.cedric.rando; sleep 2
 adb shell am start -n fr.cedric.rando/.MainActivity; sleep 20; shot 19_demarrage_appli
 tap_text "Itinéraires"; sleep 3; shot 24_onglet_itineraires
+pos=$(pos_text "Mont Colombier"); [ -n "$pos" ] && { tap_exact "⌚"; sleep 6; shot 24b_envoi_montre; adb shell input swipe 540 1900 540 1100 400; sleep 2; shot 24c_envoi_montre_bas
+  tap_text "Itinéraire seul"; sleep 2; shot 24d_envoi_mode_seul; tap_exact "Envoyer"; sleep 24; shot 24e_envoi_resultat
+  tap_exact "Fermer"; sleep 2; shot 24f_carte_badge; }
 tap_text "Randos"; sleep 3; shot 25_onglet_randos
 tap_text "Partage"; sleep 3
 tap_text "Ton prénom"; sleep 1; adb shell input text "Cedric"; sleep 1

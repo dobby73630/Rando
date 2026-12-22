@@ -61,6 +61,22 @@
             android:theme="@android:style/Theme.DeviceDefault" />
 
         <activity
+            android:name=".SummaryActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault" />
+
+        <service
+            android:name=".RandoTile"
+            android:exported="true"
+            android:label="Carte Rando"
+            android:permission="com.google.android.wearable.permission.BIND_TILE_PROVIDER">
+            <intent-filter>
+                <action android:name="androidx.wear.tiles.action.BIND_TILE_PROVIDER" />
+            </intent-filter>
+            <meta-data android:name="androidx.wear.tiles.PREVIEW" android:resource="@drawable/ic_nav" />
+        </service>
+
+        <activity
             android:name=".SearchActivity"
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault" />
@@ -84,6 +100,10 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <data android:scheme="wear" android:host="*" android:pathPrefix="/rando-" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
                 <data android:scheme="wear" android:host="*" android:pathPrefix="/rando-" />
             </intent-filter>
         </service>

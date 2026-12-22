@@ -25,7 +25,7 @@ import kotlin.math.tan
  *  - IDEA     : buts de balade (sommets, lacs, cascades, châteaux…) via Wikidata, tracé calculé ensuite.
  * Aucune dépendance Android : testé contre les vrais services à chaque compilation.
  */
-enum class HikeSource { OFFICIAL, OSM, C2C, IDEA }
+enum class HikeSource { OFFICIAL, OSM, C2C, OPEN, IDEA }
 
 data class Trek(
     val key: String,
@@ -491,6 +491,164 @@ object HikeFinder {
             .filter { it.fromOrigin <= radius && !it.name.contains("accès pédestre", true) }
     }
 
+
+    // ------------------------------------------------------------------ données ouvertes des collectivités (Opendatasoft)
+    /**
+     * Circuits publiés en open data par des départements et agglomérations, surtout en plaine où les
+     * parcs n'ont pas de portail. Chaque jeu a ses propres noms de champs : on les décrit ici.
+     */
+    data class OpenSet(
+        val base: String, val id: String, val provider: String,
+        val south: Double, val west: Double, val north: Double, val east: Double,
+        val name: List<String>, val length: String? = null, val duration: String? = null,
+        val ascent: String? = null, val difficulty: String? = null, val departure: String? = null,
+        val link: String? = null, val group: Boolean = false,
+    )
+
+    val OPEN_SETS = listOf(
+        OpenSet("https://data.tours-metropole.fr", "circuit-de-randonnee-pedestre", "Tours Métropole", 47.2, 0.4, 47.6, 1.0,
+            listOf("libelle", "nom"), "longueur", "duree", "denivele_positif", "niveau", "parking_depart", "pdf"),
+        OpenSet("https://opendata.clermontmetropole.eu", "21-circuits-de-randonnee-la-metro-en-balade", "Clermont Auvergne Métropole", 45.6, 2.85, 45.95, 3.3,
+            listOf("nom_itineraire"), "longueur", "duree", "denivele_positif", "difficulte", "depart", "url"),
+        OpenSet("https://opendata.clermontmetropole.eu", "les_circuits_des_itineraires_de_promenade_conseil-dep-63-kml-vcf", "Puy-de-Dôme (PDIPR)", 45.28, 2.38, 46.26, 3.98,
+            listOf("nom_itin"), "nb_km_iti", "duree_iti", "deniv_posi", null, null, null),
+        OpenSet("https://data.mulhouse-alsace.fr", "m2a_les-circuits-de-randonnees-pedestres_m2a", "Mulhouse Alsace Agglomération", 47.6, 7.1, 47.95, 7.6,
+            listOf("designatio"), "longueur", "duree", null, null, "depart_arr", "fiche"),
+        OpenSet("https://data.capatlantique.fr", "244400610_circuits-rando", "Cap Atlantique", 47.2, -2.65, 47.55, -2.1,
+            listOf("nom"), "kilometre", "temps", null, null, null, "fiche"),
+        OpenSet("https://data.saintnazaireagglo.fr", "244400644_circuits_rando_carene", "Saint-Nazaire Agglo", 47.15, -2.45, 47.45, -1.95,
+            listOf("nom"), "kilometre", "temps", null, null, null, "fiche"),
+        // tronçons regroupés par nom d'itinéraire
+        OpenSet("https://data.haute-garonne.fr", "itineraires-promenades-randonnees-haute-garonne", "Haute-Garonne (PDIPR)", 42.68, 0.44, 43.93, 2.05,
+            listOf("nom_itineraire"), null, null, null, null, null, null, group = true),
+    )
+
+    /** « 3h30 », « 01:00 », « env. 1h45 », « 2.92 » (heures), « 90 min » → heures. */
+    fun parseHours(raw: String?): Double? {
+        val s = raw?.lowercase(Locale.FRENCH)?.trim()?.takeIf { it.isNotBlank() && it != "none" && it != "null" } ?: return null
+        Regex("(\\d+)\\s*h\\s*(\\d{0,2})").find(s)?.let { m -> return m.groupValues[1].toDouble() + (m.groupValues[2].toDoubleOrNull() ?: 0.0) / 60 }
+        Regex("^(\\d{1,2}):(\\d{2})").find(s)?.let { m -> return m.groupValues[1].toDouble() + m.groupValues[2].toDouble() / 60 }
+        Regex("(\\d+)\\s*min").find(s)?.let { m -> return m.groupValues[1].toDouble() / 60 }
+        return s.replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.2..24.0 }
+    }
+
+    private fun num(o: JSONObject, k: String?): Double? = k?.let { o.opt(it) }?.toString()?.replace(',', '.')?.toDoubleOrNull()?.takeIf { !it.isNaN() }
+
+    fun openData(lat: Double, lon: Double, radius: Double): List<Trek> {
+        val b = box(lat, lon, radius)
+        val sets = OPEN_SETS.filter { it.west <= b[2] && it.east >= b[0] && it.south <= b[3] && it.north >= b[1] }
+        if (sets.isEmpty()) return emptyList()
+        return parallel(sets.map { set ->
+            {
+                // les circuits dont le centre est à moins de rayon + 10 km ; le départ est vérifié ensuite
+                val w = URLEncoder.encode(String.format(Locale.US, "within_distance(geo_point_2d, geom'POINT(%.5f %.5f)', %.0fkm)", lon, lat, radius / 1000 + 10), "UTF-8")
+                val o = json("${set.base}/api/explore/v2.1/catalog/datasets/${set.id}/exports/geojson?where=$w&limit=2000", 30000)
+                val feats = o?.optJSONArray("features")
+                val raw = ArrayList<Pair<JSONObject, List<List<TP>>>>()
+                if (feats != null) for (i in 0 until feats.length()) {
+                    val f = feats.getJSONObject(i)
+                    val g = f.optJSONObject("geometry") ?: continue
+                    val lines = when (g.optString("type")) {
+                        "LineString" -> listOf(g.getJSONArray("coordinates"))
+                        "MultiLineString" -> g.getJSONArray("coordinates").let { a -> (0 until a.length()).map { a.getJSONArray(it) } }
+                        else -> continue
+                    }.map { l -> (0 until l.length()).map { k -> l.getJSONArray(k).let { p -> TP(p.getDouble(1), p.getDouble(0)) } } }
+                    raw.add((f.optJSONObject("properties") ?: JSONObject()) to lines)
+                }
+                // tronçons d'un même itinéraire (même nom) assemblés en un seul tracé
+                val items: List<Pair<JSONObject, List<TP>>> = if (set.group) raw.groupBy { r -> set.name.firstNotNullOfOrNull { r.first.optString(it).takeIf { s -> s.isNotBlank() } } ?: "" }
+                    .filterKeys { it.isNotBlank() }
+                    .map { (_, rs) -> rs.first().first to chain(rs.flatMap { it.second }) }
+                else raw.map { it.first to chain(it.second) }
+                items.mapNotNull { (pr, track) ->
+                    if (track.size < 2) return@mapNotNull null
+                    val name = set.name.firstNotNullOfOrNull { pr.optString(it).takeIf { s -> s.isNotBlank() && s != "null" } }?.trim()
+                        ?.let { n -> if (n == n.uppercase(Locale.FRENCH)) n.lowercase(Locale.FRENCH).replaceFirstChar { it.titlecase(Locale.FRENCH) } else n }
+                        ?: return@mapNotNull null
+                    val len = Geo.length(track)
+                    if (len < 1000 || len > 45_000) return@mapNotNull null
+                    val loop = Geo.dist(track.first(), track.last()) < 300
+                    val start = if (loop) track.minBy { Geo.dist(lat, lon, it.lat, it.lon) }
+                    else listOf(track.first(), track.last()).minBy { Geo.dist(lat, lon, it.lat, it.lon) }
+                    val d = Geo.dist(lat, lon, start.lat, start.lon)
+                    if (d > radius) return@mapNotNull null
+                    val diff = set.difficulty?.let { pr.optString(it) }?.takeIf { it.isNotBlank() && it != "null" && it != "None" }
+                    Trek(
+                        key = "ods:${set.id.hashCode()}:${norm(name).hashCode()}:${(len / 100).toInt()}", source = HikeSource.OPEN, name = name,
+                        lat = start.lat, lon = start.lon, fromOrigin = d, length = len,
+                        ascent = num(pr, set.ascent)?.takeIf { it >= 0 }, hours = parseHours(set.duration?.let { pr.optString(it) }),
+                        difficulty = diff, level = levelOf(diff), loop = loop,
+                        departure = set.departure?.let { pr.optString(it) }?.takeIf { it.isNotBlank() && it != "null" && it != "None" }?.take(80) ?: "",
+                        provider = set.provider, webUrl = set.link?.let { pr.optString(it) }?.takeIf { it.startsWith("http") },
+                        track = track, ref = set.id, lake = LAKE.containsMatchIn(name),
+                    )
+                }
+            }
+        }, 40).filterNotNull().flatten()
+    }
+
+    // ------------------------------------------------------------------ lacs le long du tracé
+    /** Lacs et étangs nommés autour (Wikidata), pour repérer les randos qui y passent. */
+    fun lakesAround(lat: Double, lon: Double, radius: Double): List<TP> {
+        val q = """
+            SELECT ?coord WHERE {
+              SERVICE wikibase:around { ?item wdt:P625 ?coord . bd:serviceParam wikibase:center "Point(${String.format(Locale.US, "%.5f %.5f", lon, lat)})"^^geo:wktLiteral .
+                bd:serviceParam wikibase:radius "${String.format(Locale.US, "%.1f", radius / 1000 + 3)}" . }
+              ?item wdt:P31 ?t . VALUES ?t { wd:Q23397 wd:Q131681 wd:Q211302 wd:Q3215290 }
+            } LIMIT 800""".trimIndent()
+        val b = get("https://query.wikidata.org/sparql?format=json&query=" + URLEncoder.encode(q, "UTF-8"), 20000,
+            accept = "application/sparql-results+json") ?: return emptyList()
+        val rows = runCatching { JSONObject(String(b)).getJSONObject("results").getJSONArray("bindings") }.getOrNull() ?: return emptyList()
+        return (0 until rows.length()).mapNotNull { i ->
+            val m = Regex("Point\\(([-0-9.]+) ([-0-9.]+)\\)").find(rows.getJSONObject(i).getJSONObject("coord").getString("value")) ?: return@mapNotNull null
+            TP(m.groupValues[2].toDouble(), m.groupValues[1].toDouble())
+        }
+    }
+
+    /** Marque « lac » les randos dont le tracé (ou le but) passe à moins de 250 m d'un lac. */
+    fun markLakes(treks: List<Trek>, lakes: List<TP>): List<Trek> {
+        if (lakes.isEmpty()) return treks
+        return treks.map { t ->
+            if (t.lake) return@map t
+            val pts = t.track ?: listOfNotNull(t.goalLat?.let { TP(it, t.goalLon!!) })
+            if (pts.isEmpty()) return@map t
+            val step = maxOf(1, pts.size / 300)
+            val near = lakes.any { l -> pts.indices.step(step).any { i -> Geo.dist(l, pts[i]) < 250 } || Geo.dist(l, pts.last()) < 250 }
+            if (near) t.copy(lake = true).also { it.score = t.score + 0.4 } else t
+        }
+    }
+
+    // ------------------------------------------------------------------ cache (affichage instantané)
+    fun toJson(t: Trek): JSONObject = JSONObject().apply {
+        put("key", t.key); put("src", t.source.name); put("name", t.name); put("lat", t.lat); put("lon", t.lon); put("d", t.fromOrigin)
+        t.length?.let { put("len", it) }; t.ascent?.let { put("asc", it) }; t.hours?.let { put("h", it) }
+        t.difficulty?.let { put("diff", it) }; put("lvl", t.level); t.loop?.let { put("loop", it) }
+        put("multi", t.multiDay); put("stage", t.stage); put("dep", t.departure); put("teaser", t.teaser)
+        t.photo?.let { put("photo", it) }; put("prov", t.provider); t.webUrl?.let { put("web", it) }
+        put("cat", t.category); t.elevation?.let { put("ele", it) }; put("fame", t.fame); put("ref", t.ref)
+        t.goalLat?.let { put("glat", it); put("glon", t.goalLon) }; put("lake", t.lake); put("score", t.score)
+        t.track?.let { tr ->
+            val step = maxOf(1, tr.size / 600)
+            put("trk", JSONArray().apply { tr.indices.step(step).forEach { i -> put(Math.round(tr[i].lat * 1e5)); put(Math.round(tr[i].lon * 1e5)) }
+                if ((tr.size - 1) % step != 0) { put(Math.round(tr.last().lat * 1e5)); put(Math.round(tr.last().lon * 1e5)) } })
+        }
+    }
+
+    fun fromJson(o: JSONObject): Trek? = runCatching {
+        fun d(k: String) = if (o.has(k)) o.getDouble(k) else null
+        Trek(
+            key = o.getString("key"), source = HikeSource.valueOf(o.getString("src")), name = o.getString("name"),
+            lat = o.getDouble("lat"), lon = o.getDouble("lon"), fromOrigin = o.getDouble("d"),
+            length = d("len"), ascent = d("asc"), hours = d("h"), difficulty = o.optString("diff").takeIf { o.has("diff") },
+            level = o.optInt("lvl"), loop = if (o.has("loop")) o.getBoolean("loop") else null,
+            multiDay = o.optBoolean("multi"), stage = o.optBoolean("stage"), departure = o.optString("dep"), teaser = o.optString("teaser"),
+            photo = o.optString("photo").takeIf { o.has("photo") }, provider = o.optString("prov"), webUrl = o.optString("web").takeIf { o.has("web") },
+            category = o.optString("cat"), elevation = d("ele"), fame = o.optInt("fame"), ref = o.optString("ref"),
+            goalLat = d("glat"), goalLon = d("glon"), lake = o.optBoolean("lake"), score = o.optDouble("score", 0.0),
+            track = o.optJSONArray("trk")?.let { a -> (0 until a.length() / 2).map { i -> TP(a.getLong(2 * i) / 1e5, a.getLong(2 * i + 1) / 1e5) } },
+        )
+    }.getOrNull()
+
     // ------------------------------------------------------------------ Idées (Wikidata)
     private val IDEA_TYPES = mapOf(
         "Q8502" to ("Sommet" to 2.0), "Q207326" to ("Sommet" to 2.0), "Q23397" to ("Lac" to 2.0),
@@ -569,7 +727,7 @@ object HikeFinder {
     }
 
     /** Supprime les doublons (officiel > Camptocamp > OSM), puis note tout le monde. */
-    fun merge(official: List<Trek>, osm: List<Trek>, radius: Double, c2c: List<Trek> = emptyList()): List<Trek> {
+    fun merge(official: List<Trek>, osm: List<Trek>, radius: Double, c2c: List<Trek> = emptyList(), open: List<Trek> = emptyList()): List<Trek> {
         val keptOsm = osm.filter { o ->
             official.none { f ->
                 similar(f.name, o.name) && Geo.dist(f.lat, f.lon, o.lat, o.lon) < 6000 ||
@@ -579,10 +737,11 @@ object HikeFinder {
         }.distinctBy { norm(it.name) + "|" + (it.length?.div(500)?.toInt() ?: 0) }
         val officialUnique = official.distinctBy { norm(it.name) + "|" + (it.length?.div(300)?.toInt() ?: 0) }
         val keptC2c = c2c.filter { k -> officialUnique.none { sameTrek(it, k) } }.distinctBy { it.key }
-        val keptOsm2 = keptOsm.filter { o -> keptC2c.none { sameTrek(it, o) } }
-        val all = officialUnique + keptC2c + keptOsm2
+        val keptOpen = open.filter { k -> officialUnique.none { sameTrek(it, k) } && keptC2c.none { sameTrek(it, k) } }.distinctBy { it.key }
+        val keptOsm2 = keptOsm.filter { o -> keptC2c.none { sameTrek(it, o) } && keptOpen.none { sameTrek(it, o) } }
+        val all = officialUnique + keptC2c + keptOpen + keptOsm2
         all.forEach { h ->
-            h.score = (when (h.source) { HikeSource.OFFICIAL -> 3.0; HikeSource.C2C -> 2.5; else -> 2.0 }) +
+            h.score = (when (h.source) { HikeSource.OFFICIAL -> 3.0; HikeSource.C2C, HikeSource.OPEN -> 2.5; else -> 2.0 }) +
                 (if (h.lake) 0.4 else 0.0) +
                 (if (h.loop == true) 1.0 else 0.0) +
                 (if (h.teaser.isNotBlank()) 0.3 else 0.0) + (if (h.photo != null) 0.3 else 0.0) -
@@ -595,8 +754,10 @@ object HikeFinder {
 
     /** Recherche complète (bloquante). */
     fun search(lat: Double, lon: Double, radius: Double): Pair<List<Trek>, List<Trek>> {
-        val f = parallel(listOf({ official(lat, lon, radius) }, { osm(lat, lon, radius) }, { c2c(lat, lon, radius) }), 90)
-        val off = f.getOrNull(0) ?: emptyList(); val osm = f.getOrNull(1) ?: emptyList(); val cc = f.getOrNull(2) ?: emptyList()
-        return merge(off, osm, radius, cc) to ideas(lat, lon, radius)
+        val f = parallel(listOf({ official(lat, lon, radius) }, { osm(lat, lon, radius) }, { c2c(lat, lon, radius) }, { openData(lat, lon, radius) }, { lakesAround(lat, lon, radius) }), 90)
+        @Suppress("UNCHECKED_CAST") fun l(i: Int) = (f.getOrNull(i) as? List<Trek>) ?: emptyList()
+        val lakes = (f.getOrNull(4) as? List<*>)?.filterIsInstance<TP>() ?: emptyList()
+        val merged = markLakes(merge(l(0), l(1), radius, l(2), l(3)), lakes).sortedByDescending { it.score }
+        return merged to ideas(lat, lon, radius)
     }
 }

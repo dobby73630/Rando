@@ -56,6 +56,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +94,7 @@ class MainActivity : ComponentActivity() {
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
         Configuration.getInstance().userAgentValue = USER_AGENT
         handleIntent(intent)
+        WatchSync.load(this)
         setContent {
             RandoTheme { App(RouteStore(this), importUri) }
         }
@@ -123,6 +126,7 @@ val OpenDiscover = mutableStateOf(false)
 @Composable
 fun App(store: RouteStore, importUri: MutableState<Uri?>) {
     val ctx = LocalContext.current
+    val appScope = rememberCoroutineScope()
     var screen by remember { mutableStateOf<Screen>(Screen.Home) }
     // onglet de l'accueil, gardé quand on revient du planificateur ; la Carte au démarrage
     var homeTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
@@ -170,9 +174,12 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
             onImport = { importGpx(it) },
             onOpen = { screen = Screen.Planner(it) },
             onSend = { sendTarget = SendTarget(it.name, it, null) },
-            onDelete = { store.delete(it.id); routes = store.all() },
+            onDelete = { store.delete(it.id); WatchSync.removeCourse(ctx, it.id); routes = store.all() },
             onShowJob = { sendTarget = SendTarget("", null, null) },
-            onRename = { r, n -> store.save(r.copy(name = n)); routes = store.all() },
+            onRename = { r, n ->
+                val nr = r.copy(name = n); store.save(nr); routes = store.all()
+                if (r.id in WatchSync.acks.value || r.id in WatchSync.pending.value) appScope.launch { WatchSync.putCourse(ctx, nr) }
+            },
             onLive = { screen = Screen.Live },
             onDiscover = { homeTab = 0 },
             onFixHike = { screen = Screen.Fix(it) },
@@ -198,7 +205,10 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
                 onBack = { screen = Screen.Home },
                 onSave = { r ->
                     store.save(r); routes = store.all()
-                    Toast.makeText(ctx, "Enregistré", Toast.LENGTH_SHORT).show()
+                    // déjà sur la montre : la version modifiée la remplace automatiquement
+                    val synced = r.id in WatchSync.acks.value || r.id in WatchSync.pending.value
+                    if (synced) appScope.launch { WatchSync.putCourse(ctx, r) }
+                    Toast.makeText(ctx, if (synced) "Enregistré · mis à jour sur la montre" else "Enregistré", Toast.LENGTH_SHORT).show()
                 },
                 onSendRoute = { r -> store.save(r); routes = store.all(); sendTarget = SendTarget(r.name, r, null) },
                 onSendZone = { box -> sendTarget = SendTarget("Zone ${java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.FRANCE).format(java.util.Date())}", null, box) },
@@ -405,6 +415,16 @@ fun RouteCard(r: Route, onOpen: () -> Unit, onSend: () -> Unit, onRename: () -> 
                     if (!r.editable) { Spacer(Modifier.width(6.dp)); StatChip("📄", "GPX") }
                     if (r.markers.isNotEmpty()) { Spacer(Modifier.width(6.dp)); StatChip("📍", "${r.markers.size}") }
                 }
+                // état sur la montre : reçu (✓), en attente de connexion (⏳)
+                val acks by WatchSync.acks.collectAsState()
+                val waiting by WatchSync.pending.collectAsState()
+                val ack = acks[r.id]
+                if (ack != null) Text(
+                    "⌚ ✓ sur la montre" + if (ack.coverage < 0.9) " · ⚠ carte manquante" else "",
+                    fontSize = 12.sp, color = if (ack.coverage < 0.9) Color(0xFFE8590C) else Forest, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp),
+                ) else if (r.id in waiting) Text("⌚ ⏳ envoi dès que la montre est connectée", fontSize = 12.sp, color = Stone, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 FilledTonalButton(onClick = onSend, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("⌚") }

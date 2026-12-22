@@ -16,6 +16,7 @@ object LiveSync {
     private var lastFull = 0L
     private var lastRoute: ActiveRoute? = null
     var hikeName: String = "Rando"
+    @Volatile private var lastApplied = 0L
 
     private fun pts(list: List<TP>, max: Int): JSONArray {
         val step = maxOf(1, list.size / max)
@@ -76,12 +77,16 @@ object LiveSync {
         }
         if (list.size < 2) return
         val name = o.optString("name", "Trajet du téléphone")
+        // un même trajet peut arriver deux fois (message + données synchronisées) : on ne l'applique qu'une fois
+        val stamp = o.optLong("t", 0L)
+        if (stamp != 0L && stamp <= lastApplied) return
+        if (stamp != 0L) lastApplied = stamp
         android.os.Handler(android.os.Looper.getMainLooper()).post {
-            val base = Nav.packId?.let { PackStore.get(ctx, it) } ?: PackStore.all(ctx).firstOrNull()
-            val np = runCatching { if (base != null) PackStore.savePlanned(ctx, base, list, name) else null }.getOrNull()
+            // gardé dans la bibliothèque de la montre, affiché avec les cartes installées
+            val np = runCatching { CourseStore.save(ctx, "live-" + (if (stamp != 0L) stamp else System.currentTimeMillis()), String(data)) }.getOrNull()
             if (Nav.packId != null) {
                 Nav.goTo(list, "Nouveau trajet reçu du téléphone")
-                np?.graphFile?.let { OfflineRouter.file = it }
+                np?.let { CourseStore.enrich(ctx, it).graphFile }?.let { OfflineRouter.file = it }
             }
         }
     }

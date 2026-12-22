@@ -41,6 +41,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.draw.clipToBounds
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import org.osmdroid.util.BoundingBox
@@ -111,7 +112,11 @@ object LiveHike {
                 if (!p.ele.isNaN()) put(Math.round(p.ele))
             })
         }
-        val data = JSONObject().put("name", r.name).put("pts", a).toString().toByteArray()
+        // horodaté : la montre ne l'applique qu'une fois, qu'il arrive par message ou par donnée synchronisée
+        val json = JSONObject().put("name", r.name).put("pts", a).put("t", System.currentTimeMillis()).toString()
+        val data = json.toByteArray()
+        // donnée synchronisée : livrée même si la montre est momentanément hors de portée
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { WatchSync.putLiveRoute(ctx, json) }
         Wearable.getNodeClient(ctx).connectedNodes.addOnSuccessListener { nodes ->
             if (nodes.isEmpty()) { onDone(false); return@addOnSuccessListener }
             nodes.forEach { Wearable.getMessageClient(ctx).sendMessage(it.id, PATH_NEW_ROUTE, data) }

@@ -202,6 +202,17 @@ object Trails {
     }
 }
 
+/** Tracés déjà chargés (préchargés pendant que tu lis la liste). */
+object TrackCache {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, List<TP>>()
+    fun get(key: String) = map[key]
+    fun prefetch(h: Trek) {
+        if (map.containsKey(h.key) || h.source != HikeSource.OFFICIAL) return
+        HikeFinder.officialTrack(h.ref)?.let { map[h.key] = it }
+    }
+    fun put(key: String, t: List<TP>) { if (map.size > 60) map.clear(); map[key] = t }
+}
+
 /** Ouvre la recherche sur un point donné (lien direct, tests automatiques). */
 fun presetDiscoverCenter(lat: Double, lon: Double, label: String) {
     DiscoverMemory.center = Triple(lat, lon, label); DiscoverMemory.preset.value++
@@ -255,7 +266,46 @@ private object DiscoverMemory {
     /** Incrémenté quand un lien direct impose un nouveau lieu. */
     val preset = mutableStateOf(0)
     fun key(lat: Double, lon: Double, r: Float) = String.format(Locale.US, "%.3f,%.3f,%.0f", lat, lon, r)
-    fun fresh(k: String) = cache[k]?.takeIf { System.currentTimeMillis() - it.t < 24 * 3600_000L }
+    /** Résultat récent pour ce rayon à moins de 1 km de là (on n'a pas bougé) : affichage instantané. */
+    fun fresh(k: String): Entry? {
+        cache[k]?.takeIf { System.currentTimeMillis() - it.t < 24 * 3600_000L }?.let { return it }
+        val p = k.split(","); val lat = p[0].toDouble(); val lon = p[1].toDouble(); val r = p[2]
+        return cache.entries.firstOrNull { (kk, e) ->
+            val q = kk.split(",")
+            q[2] == r && System.currentTimeMillis() - e.t < 24 * 3600_000L && Geo.dist(lat, lon, q[0].toDouble(), q[1].toDouble()) < 1000
+        }?.value
+    }
+    private var loaded = false
+    /** Les 6 dernières recherches sont gardées sur le téléphone (ouverture instantanée de l'appli). */
+    fun load(ctx: Context) {
+        if (loaded) return; loaded = true
+        runCatching {
+            val o = JSONObject(java.io.File(ctx.filesDir, "discover-cache.json").readText())
+            val a = o.getJSONArray("entries")
+            for (i in 0 until a.length()) {
+                val e = a.getJSONObject(i)
+                fun list(k: String) = e.getJSONArray(k).let { l -> (0 until l.length()).mapNotNull { HikeFinder.fromJson(l.getJSONObject(it)) } }
+                cache[e.getString("k")] = Entry(e.getLong("t"), list("h"), list("i"))
+            }
+            if (center == null && o.has("lat")) center = Triple(o.getDouble("lat"), o.getDouble("lon"), o.optString("label", "ta position"))
+            radiusKm = o.optDouble("r", 10.0).toFloat()
+        }
+    }
+    fun save(ctx: Context) {
+        val keep = cache.entries.sortedByDescending { it.value.t }.take(6)
+        val o = JSONObject().apply {
+            put("entries", JSONArray().apply {
+                keep.forEach { (k, e) -> put(JSONObject().apply {
+                    put("k", k); put("t", e.t)
+                    put("h", JSONArray().apply { e.hikes.forEach { put(HikeFinder.toJson(it)) } })
+                    put("i", JSONArray().apply { e.ideas.forEach { put(HikeFinder.toJson(it)) } })
+                }) }
+            })
+            center?.let { put("lat", it.first); put("lon", it.second); put("label", it.third) }
+            put("r", radiusKm.toDouble())
+        }
+        runCatching { val f = java.io.File(ctx.filesDir, "discover-cache.json.tmp"); f.writeText(o.toString()); f.renameTo(java.io.File(ctx.filesDir, "discover-cache.json")) }
+    }
 }
 
 /** Photos : petite mémoire pour ne pas les retélécharger. */
@@ -287,6 +337,7 @@ private class DeparturesOverlay(val onTap: (Trek) -> Unit) : Overlay() {
         HikeSource.OFFICIAL to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F5D3A.toInt() },
         HikeSource.OSM to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1C7ED6.toInt() },
         HikeSource.C2C to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF7048E8.toInt() },
+        HikeSource.OPEN to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0CA678.toInt() },
         HikeSource.IDEA to Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE8590C.toInt() },
     )
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 4f; color = 0xFFFFFFFF.toInt() }
@@ -348,6 +399,7 @@ private fun ideaIcon(cat: String) = when (cat) {
 fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded: Boolean = false) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    remember { DiscoverMemory.load(ctx); 0 }
     var query by remember { mutableStateOf("") }
     var radiusKm by remember { mutableStateOf(DiscoverMemory.radiusKm) }
     var center by remember { mutableStateOf(DiscoverMemory.center) }
@@ -388,15 +440,20 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
         scope.launch {
             // chaque source s'affiche dès qu'elle répond ; la fusion est refaite à chaque arrivée
             var off: List<Trek> = emptyList(); var osm: List<Trek> = emptyList(); var cc: List<Trek> = emptyList()
-            fun remerge() { hikes = HikeFinder.merge(off, osm, r, cc) }
+            var open: List<Trek> = emptyList(); var lakes: List<TP> = emptyList()
+            fun remerge() { hikes = HikeFinder.markLakes(HikeFinder.merge(off, osm, r, cc, open), lakes).sortedByDescending { it.score } }
             listOf(
                 launch { off = withContext(Dispatchers.IO) { runCatching { HikeFinder.official(c.first, c.second, r) }.getOrDefault(emptyList()) }; remerge(); loadingOff = false },
                 launch { cc = withContext(Dispatchers.IO) { runCatching { HikeFinder.c2c(c.first, c.second, r) }.getOrDefault(emptyList()) }; remerge(); loadingC2c = false },
                 launch { osm = withContext(Dispatchers.IO) { runCatching { HikeFinder.osm(c.first, c.second, r) }.getOrDefault(emptyList()) }; remerge(); loadingOsm = false },
                 launch { ideas = withContext(Dispatchers.IO) { runCatching { HikeFinder.ideas(c.first, c.second, r) }.getOrDefault(emptyList()) }; loadingIdeas = false },
+                launch { open = withContext(Dispatchers.IO) { runCatching { HikeFinder.openData(c.first, c.second, r) }.getOrDefault(emptyList()) }; remerge() },
+                launch { lakes = withContext(Dispatchers.IO) { runCatching { HikeFinder.lakesAround(c.first, c.second, r) }.getOrDefault(emptyList()) }; remerge() },
             ).forEach { it.join() }
+            // préchargement des tracés des 6 premières randos officielles : la fiche s'ouvre sans attendre
+            launch(Dispatchers.IO) { hikes.filter { it.source == HikeSource.OFFICIAL }.take(6).forEach { h -> TrackCache.prefetch(h) } }
             if (hikes.isEmpty() && ideas.isEmpty()) status = "Aucun résultat : réseau ? (${HikeFinder.lastError ?: "?"})"
-            else DiscoverMemory.cache[k] = DiscoverMemory.Entry(System.currentTimeMillis(), hikes, ideas)
+            else { DiscoverMemory.cache[k] = DiscoverMemory.Entry(System.currentTimeMillis(), hikes, ideas); DiscoverMemory.save(ctx) }
         }
     }
 
@@ -685,7 +742,7 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
                         if (!loading && hikes.isNotEmpty() && filtered.isEmpty()) item { Text("Aucune rando ne correspond aux filtres.", color = Stone) }
                         if (!loading && c != null && hikes.isEmpty() && status == null)
                             item { Text("Aucune rando balisée trouvée ici : élargis le rayon ou regarde les Idées.", color = Stone) }
-                        item { Text("Sources : portails Geotrek des parcs et départements · Camptocamp (CC BY-SA) · © contributeurs OpenStreetMap (Waymarked Trails)", fontSize = 10.sp, color = Stone) }
+                        item { Text("Sources : portails Geotrek des parcs et départements · Camptocamp (CC BY-SA) · données ouvertes des collectivités · © contributeurs OpenStreetMap (Waymarked Trails)", fontSize = 10.sp, color = Stone) }
                     } else {
                         items(ideas, key = { it.key }) { h -> IdeaCard(h) { selected = h } }
                         item { Text("Buts de balade issus de Wikidata. Le tracé est calculé sur les sentiers depuis ta position, puis modifiable.", fontSize = 11.sp, color = Stone) }
@@ -705,7 +762,7 @@ private fun HikeCard(h: Trek, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(h.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
-                    (when (h.source) { HikeSource.OFFICIAL -> "★ "; HikeSource.C2C -> "▲ "; else -> "" }) + h.provider +
+                    (when (h.source) { HikeSource.OFFICIAL -> "★ "; HikeSource.C2C -> "▲ "; HikeSource.OPEN -> "◆ "; else -> "" }) + h.provider +
                         (h.departure.takeIf { it.isNotBlank() && it != "Boucle" }?.let { " · $it" } ?: ""),
                     fontSize = 11.sp, color = if (h.source == HikeSource.OFFICIAL) Forest else Stone, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -757,8 +814,9 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                 when (h.source) {
                     HikeSource.OSM -> Trails.addElevation(h.track ?: HikeFinder.osmDetails(h.ref.toLong(), h.lat, h.lon)?.track
                         ?: throw IllegalStateException("tracé indisponible (${HikeFinder.lastError ?: "réseau ?"})"))
-                    HikeSource.OFFICIAL -> HikeFinder.officialTrack(h.ref)?.let { Trails.addElevation(it) }
+                    HikeSource.OFFICIAL -> (TrackCache.get(h.key) ?: HikeFinder.officialTrack(h.ref)?.also { TrackCache.put(h.key, it) })?.let { Trails.addElevation(it) }
                         ?: throw IllegalStateException("tracé indisponible (${HikeFinder.lastError ?: "réseau ?"})")
+                    HikeSource.OPEN -> Trails.addElevation(h.track ?: throw IllegalStateException("tracé indisponible"))
                     HikeSource.C2C -> {
                         val d = if (h.track == null && h.goalLat == null) HikeFinder.c2cDetails(h.ref.toLong(), h.lat, h.lon) else h
                         val tr = d?.track
@@ -871,6 +929,7 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                         HikeSource.OFFICIAL -> "Données : ${h.provider} (Geotrek)"
                         HikeSource.OSM -> "Données © contributeurs OpenStreetMap · Waymarked Trails"
                         HikeSource.C2C -> "Données : Camptocamp (CC BY-SA)" + if (computed) " · chemin : BRouter / OpenStreetMap" else ""
+                        HikeSource.OPEN -> "Données ouvertes : ${h.provider} (Licence Ouverte / ODbL)"
                         HikeSource.IDEA -> "But : Wikidata · chemin : BRouter / OpenStreetMap"
                     }, fontSize = 10.sp, color = Stone, modifier = Modifier.padding(top = 4.dp))
                 }

@@ -20,6 +20,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +52,38 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
     val progress = js?.progress
     val finished = js?.finished ?: false
     val packId = remember { UUID.randomUUID().toString().take(8) }
+    val scope = rememberCoroutineScope()
+    // itinéraire : envoi léger (quelques Ko, cartes déjà sur la montre) ou avec la carte de la zone
+    var mode by remember { mutableStateOf(if (target.route != null) 0 else 1) }
+    var watchMaps by remember { mutableStateOf<List<WatchSync.WatchMap>?>(null) }
+    var mapsChecked by remember { mutableStateOf(false) }
+    var courseStatus by remember { mutableStateOf<String?>(null) }
+    var courseDone by remember { mutableStateOf(false) }
+    val cover = target.route?.let { r -> watchMaps?.let { WatchSync.coverage(r.points, it) } }
+    LaunchedEffect(Unit) {
+        if (target.route != null && js == null) {
+            watchMaps = WatchSync.watchMaps(ctx)
+            mapsChecked = true
+            // pas de carte de la montre sur ce tracé : on propose d'emblée l'envoi avec la carte
+            val c = target.route.let { r -> watchMaps?.let { WatchSync.coverage(r.points, it) } }
+            if (c != null && c.first < 0.9) mode = 1
+        }
+    }
+    fun sendCourse() {
+        val r = target.route ?: return
+        courseStatus = "Envoi…"
+        scope.launch {
+            val t0 = System.currentTimeMillis()
+            val ok = WatchSync.putCourse(ctx, r.copy(name = packName.ifBlank { r.name }))
+            if (!ok) { courseStatus = "Envoi impossible : la montre n'est pas jumelée à ce téléphone (appli Galaxy Wearable). Réessaie une fois jumelée."; courseDone = true; return@launch }
+            courseStatus = "Envoyé. La montre le reçoit dès qu'elle est connectée…"
+            val ack = withTimeoutOrNull(20_000) { WatchSync.acks.first { (it[r.id]?.t ?: 0L) >= t0 } }
+            courseStatus = if (ack != null) "✓ Reçu par la montre" + (ack[r.id]?.let { a ->
+                if (a.coverage >= 0.9) " · carte : ${a.map}" else " · ⚠ pas de carte pour toute la zone"
+            } ?: "") else "Envoyé ✓ — la montre le recevra dès qu'elle sera connectée (⏳ visible dans la liste)."
+            courseDone = true
+        }
+    }
 
     fun request(): PackRequest = PackRequest(
         id = target.route?.id ?: packId,
@@ -75,11 +112,42 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
                 Text(js?.name ?: target.name, fontWeight = FontWeight.Bold)
                 target.route?.let { Text("${Geo.fmtKm(it.distance)} · D+ ${it.climb.first.toInt()} m", fontSize = 13.sp) }
                 Spacer(Modifier.height(8.dp))
-                if (status == null) {
+                if (courseStatus != null) {
+                    Text(courseStatus!!)
+                    if (!courseDone) { Spacer(Modifier.height(8.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                } else if (status == null) {
+                    if (target.route != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { mode = 0 }) {
+                            RadioButton(selected = mode == 0, onClick = { mode = 0 })
+                            Column {
+                                Text("⚡ Itinéraire seul · quelques secondes", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    when {
+                                        !mapsChecked -> "Vérification des cartes de la montre…"
+                                        watchMaps == null -> "Montre injoignable : il partira dès qu'elle sera connectée."
+                                        cover == null || cover.first <= 0.0 -> "⚠ Aucune carte de la montre ne couvre ce tracé : guidage sans fond de carte."
+                                        cover.first < 0.9 -> "⚠ Les cartes de la montre couvrent ${(cover.first * 100).toInt()} % du tracé."
+                                        else -> "✓ Carte déjà sur la montre (${cover.second})."
+                                    },
+                                    fontSize = 12.sp,
+                                    color = if (cover != null && cover.first >= 0.9) Color(0xFF2F5D3A) else Color.Gray,
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { mode = 1 }) {
+                            RadioButton(selected = mode == 1, onClick = { mode = 1 })
+                            Column {
+                                Text("🗺 Itinéraire + carte de la zone", fontWeight = FontWeight.SemiBold)
+                                Text("La carte reste sur la montre et servira aux autres itinéraires du coin.", fontSize = 12.sp, color = Color.Gray)
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
                     OutlinedTextField(
                         value = packName, onValueChange = { packName = it }, singleLine = true,
                         label = { Text("Nom sur la montre") }, modifier = Modifier.fillMaxWidth(),
                     )
+                    if (mode == 1) {
                     Text("Fond de carte", fontWeight = FontWeight.Bold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = ign, onCheckedChange = { ign = it }); Text("Plan IGN")
@@ -113,6 +181,7 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
                         color = if ((e?.first ?: 0) > 15000) Color(0xFFB00020) else Color.Unspecified,
                     )
                     if ((e?.first ?: 0) > 15000) Text("Beaucoup de tuiles : réduis la zone ou le détail.", fontSize = 12.sp, color = Color(0xFFB00020))
+                    }
                 } else {
                     Text(status)
                     Spacer(Modifier.height(8.dp))
@@ -127,7 +196,11 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
             }
         },
         confirmButton = {
-            if (status == null) {
+            if (courseStatus != null) {
+                TextButton(enabled = courseDone, onClick = onClose) { Text("Fermer") }
+            } else if (status == null && mode == 0) {
+                TextButton(onClick = { sendCourse() }) { Text("Envoyer") }
+            } else if (status == null) {
                 TextButton(
                     enabled = (ign || otm) && estimate != null,
                     onClick = { PackJob.start(ctx, request()) },
@@ -141,7 +214,8 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
             }
         },
         dismissButton = {
-            if (running) TextButton(onClick = { PackJob.cancel(ctx) }) { Text("Annuler") }
+            if (courseStatus != null) {}
+            else if (running) TextButton(onClick = { PackJob.cancel(ctx) }) { Text("Annuler") }
             else if (status == null) TextButton(onClick = onClose) { Text("Annuler") }
             else if (finished && js?.resumable == true) TextButton(onClick = { PackJob.dismiss(); onClose() }) { Text("Abandonner") }
         },

@@ -54,8 +54,15 @@ class Hike(val file: File, o: JSONObject) {
     /** Trace GPS d'origine si la trace a été corrigée. */
     val rawSamples: List<HikeSample>? by lazy { o.optJSONArray("samplesRaw")?.let { parse(it) } }
     val durationMs get() = end - start
+    /** Points marqués sur la montre pendant la rando. */
+    val marks: List<Marker> by lazy {
+        val a = o.optJSONArray("marks") ?: JSONArray()
+        (0 until a.length()).mapNotNull { i ->
+            runCatching { val m = a.getJSONArray(i); Marker(m.getDouble(1), m.getDouble(2), "rdv", m.optString(4, "Point ${i + 1}")) }.getOrNull()
+        }
+    }
 
-    fun toRoute(): Route = Route(id = "hike-$id", name = name, importedTrack = samples.map { TP(it.lat, it.lon, it.alt) })
+    fun toRoute(): Route = Route(id = "hike-$id", name = name, importedTrack = samples.map { TP(it.lat, it.lon, it.alt) }, markers = marks)
 }
 
 object HikeStore {
@@ -198,9 +205,40 @@ class PhoneListenerService : WearableListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onMessageReceived(ev: com.google.android.gms.wearable.MessageEvent) {
-        when (ev.path) {
-            PATH_LIVE -> LiveHike.onMessage(ev.data)
-            PATH_LIVE_END -> LiveHike.onEnd()
+        when {
+            ev.path == PATH_LIVE -> LiveHike.onMessage(ev.data)
+            ev.path == PATH_LIVE_END -> LiveHike.onEnd()
+            ev.path.startsWith(WatchSync.PATH_COURSE_ACK) -> {
+                if (WatchSync.acks.value.isEmpty() && WatchSync.pending.value.isEmpty()) WatchSync.load(this)
+                WatchSync.onAck(this, ev.path.removePrefix(WatchSync.PATH_COURSE_ACK), ev.data)
+            }
+            ev.path.startsWith(WatchSync.PATH_COURSE_DEL) -> {
+                if (WatchSync.acks.value.isEmpty() && WatchSync.pending.value.isEmpty()) WatchSync.load(this)
+                WatchSync.onDeletedOnWatch(this, ev.path.removePrefix(WatchSync.PATH_COURSE_DEL))
+            }
+            ev.path == PATH_ALERT -> SafetyAlert.onAlert(this, ev.data)
+            ev.path == PATH_ALERT_CANCEL -> SafetyAlert.onCancel(this)
+        }
+    }
+
+    /** Randos envoyées par la montre en données synchronisées (livrées dès que le téléphone est à portée). */
+    override fun onDataChanged(events: com.google.android.gms.wearable.DataEventBuffer) {
+        for (e in events) {
+            if (e.type != com.google.android.gms.wearable.DataEvent.TYPE_CHANGED) continue
+            val item = e.dataItem
+            val path = item.uri.path ?: continue
+            if (!path.startsWith(PATH_HIKE)) continue
+            val id = path.removePrefix(PATH_HIKE)
+            if (id.isEmpty() || id.contains("/") || id.contains("..")) continue
+            val bytes = runCatching {
+                val asset = com.google.android.gms.wearable.DataMapItem.fromDataItem(item).dataMap.getAsset("json") ?: return@runCatching null
+                val fd = com.google.android.gms.tasks.Tasks.await(Wearable.getDataClient(this).getFdForAsset(asset), 60, java.util.concurrent.TimeUnit.SECONDS)
+                fd.inputStream.use { it.readBytes() }
+            }.getOrNull() ?: continue
+            val f = File(HikeStore.dir(this), "$id.json")
+            val part = File(f.path + ".part")
+            part.writeBytes(bytes)
+            importHike(f, part, item.uri.host ?: continue)
         }
     }
 
@@ -220,6 +258,11 @@ class PhoneListenerService : WearableListenerService() {
         val f = target(channel) ?: return
         val part = File(f.path + ".part")
         if (closeReason != ChannelClient.ChannelCallback.CLOSE_REASON_NORMAL || !part.exists()) { part.delete(); return }
+        importHike(f, part, channel.nodeId)
+    }
+
+    /** Range la rando reçue, l'accuse à la montre, puis l'exporte vers Samsung Health si autorisé. */
+    private fun importHike(f: File, part: File, nodeId: String) {
         val ok = runCatching { JSONObject(part.readText()) }.isSuccess
         if (!ok) { part.delete(); return }
         // déjà reçue ? on garde l'état « exporté »
@@ -228,7 +271,7 @@ class PhoneListenerService : WearableListenerService() {
         if (wasExported) runCatching { val o = JSONObject(f.readText()); o.put("exported", true); f.writeText(o.toString()) }
         HikeStore.version.value++
         val id = f.name.removeSuffix(".json")
-        Wearable.getMessageClient(this).sendMessage(channel.nodeId, PATH_HIKE_ACK + id, ByteArray(0))
+        Wearable.getMessageClient(this).sendMessage(nodeId, PATH_HIKE_ACK + id, ByteArray(0))
         // envoi automatique vers Samsung Health si autorisé
         if (!wasExported) scope.launch {
             runCatching {

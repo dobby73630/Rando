@@ -114,7 +114,8 @@ fun HikesList(onOpen: (Route) -> Unit, onFix: (String) -> Unit = {}) {
                         Text(
                             "D+ ${h.ascent.toInt()} m · D- ${h.descent.toInt()} m" +
                                 (if (h.kcal > 0) " · 🔥 ${h.kcal} kcal" else "") +
-                                if (h.avgBpm > 0) " · ♥ ${h.avgBpm}/${h.maxBpm}" else "",
+                                (if (h.avgBpm > 0) " · ♥ ${h.avgBpm}/${h.maxBpm}" else "") +
+                                if (h.marks.isNotEmpty()) " · 📍 ${h.marks.size} point(s)" else "",
                             style = MaterialTheme.typography.bodyMedium,
                         )
                         }
