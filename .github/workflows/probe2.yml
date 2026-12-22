@@ -7,4 +7,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -u tools/probe_ods.py
+      - run: python3 -u tools/probe_ovp.py
