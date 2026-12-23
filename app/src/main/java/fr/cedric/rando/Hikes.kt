@@ -75,7 +75,12 @@ object HikeStore {
         ?.mapNotNull { f -> runCatching { Hike(f, JSONObject(f.readText())) }.getOrNull() }
         ?.sortedByDescending { it.start } ?: emptyList()
 
-    fun delete(ctx: Context, h: Hike) { h.file.delete(); version.value++ }
+    fun get(ctx: Context, id: String): Hike? = File(dir(ctx), "$id.json").takeIf { it.exists() }
+        ?.let { f -> runCatching { Hike(f, JSONObject(f.readText())) }.getOrNull() }
+        ?: dir(ctx).listFiles { f -> f.name.endsWith(".json") }
+        ?.firstNotNullOfOrNull { f -> runCatching { JSONObject(f.readText()).takeIf { it.optString("id") == id }?.let { Hike(f, it) } }.getOrNull() }
+
+    fun delete(ctx: Context, h: Hike) { h.file.delete(); GraphCache.delete(ctx, h.id); version.value++ }
 
     fun update(h: Hike, change: (JSONObject) -> Unit) {
         val o = JSONObject(h.file.readText()); change(o); h.file.writeText(o.toString())

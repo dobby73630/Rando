@@ -512,16 +512,20 @@ fun PlannerScreen(
                     }
                 }
 
-                if (editable) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (editable) {
+                        FilterChip(selected = follow, onClick = { follow = !follow }, label = { Text(if (follow) "✓ Sentiers" else "Ligne droite") })
                         FilterChip(selected = false, onClick = { undo() }, label = { Text("↶ Annuler") })
-                        FilterChip(selected = false, onClick = { if (waypoints.size >= 2) addPoint(waypoints.first()) }, label = { Text("⟲ Boucle") })
-                        FilterChip(selected = follow, onClick = { follow = !follow }, label = { Text(if (follow) "✓ Suit les sentiers" else "Ligne droite") })
+                        FilterChip(selected = false, onClick = { if (waypoints.size >= 2) addPoint(waypoints.first()) }, label = { Text("⟲ Boucler") })
                         FilterChip(selected = false, onClick = { if (!busy) { waypoints.clear(); segments.clear(); infos.clear(); selected = null } }, label = { Text("Effacer") })
                     }
+                    if (onSendRouteOnly == null) FilterChip(selected = false, onClick = {
+                        val bb = mapRef?.boundingBox ?: return@FilterChip
+                        onSendZone(BBox(bb.latSouth, bb.lonWest, bb.latNorth, bb.lonEast))
+                    }, label = { Text("🗺 Carte affichée → montre") })
                 }
                 val pad = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 10.dp)
                 if (onSendRouteOnly != null) {
@@ -532,19 +536,15 @@ fun PlannerScreen(
                     }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).height(52.dp)) {
                         Text("Envoyer ce trajet à la montre ⌚", fontWeight = FontWeight.Bold)
                     }
-                } else Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                } else Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
-                        val bb = mapRef?.boundingBox ?: return@OutlinedButton
-                        onSendZone(BBox(bb.latSouth, bb.lonWest, bb.latNorth, bb.lonEast))
-                    }, modifier = Modifier.weight(1f), contentPadding = pad) { Text("Zone ⌚", maxLines = 1, fontSize = 14.sp) }
-                    FilledTonalButton(onClick = {
-                        if (points.size < 2 && markers.isEmpty()) return@FilledTonalButton
+                        if (points.size < 2 && markers.isEmpty()) { Toast.makeText(ctx, "Trace d'abord un itinéraire", Toast.LENGTH_SHORT).show(); return@OutlinedButton }
                         if (name.isBlank()) askName = { n -> name = n; onSave(build()) } else onSave(build())
-                    }, modifier = Modifier.weight(1f), contentPadding = pad) { Text("💾 Garder", maxLines = 1, fontSize = 14.sp) }
+                    }, modifier = Modifier.weight(1f).height(48.dp), contentPadding = pad) { Text("Enregistrer", maxLines = 1, fontSize = 15.sp) }
                     Button(onClick = {
                         if (points.size < 2) { Toast.makeText(ctx, "Trace d'abord un itinéraire", Toast.LENGTH_SHORT).show(); return@Button }
                         if (name.isBlank()) askName = { n -> name = n; onSendRoute(build()) } else onSendRoute(build())
-                    }, modifier = Modifier.weight(1.2f), contentPadding = pad) { Text("Tracé ⌚", maxLines = 1, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                    }, modifier = Modifier.weight(1.3f).height(48.dp), contentPadding = pad) { Text("⌚ Envoyer", maxLines = 1, fontSize = 15.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         }
@@ -679,8 +679,9 @@ fun ElevationProfile(points: List<TP>) {
     val up = remember(points) { Geo.slopeUp(points.filter { !it.ele.isNaN() }) }
     val minE = data.minOf { it.second }; val maxE = data.maxOf { it.second }
     val total = data.last().first.coerceAtLeast(1.0)
-    Box(Modifier.fillMaxWidth().height(110.dp).padding(vertical = 6.dp)) {
-        ComposeCanvas(Modifier.fillMaxSize().padding(start = 44.dp, end = 4.dp, top = 6.dp, bottom = 16.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+    Box(Modifier.fillMaxWidth().height(120.dp)) {
+        ComposeCanvas(Modifier.fillMaxSize().padding(start = 48.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
             val range = (maxE - minE).coerceAtLeast(20.0)
             fun x(dd: Double) = (dd / total * size.width).toFloat()
             fun y(e: Double) = (size.height - (e - minE) / range * size.height).toFloat()
@@ -700,7 +701,15 @@ fun ElevationProfile(points: List<TP>) {
             drawLine(Color.LightGray, Offset(0f, size.height), Offset(size.width, size.height))
         }
         Text("${maxE.toInt()} m", fontSize = 11.sp, color = Stone, modifier = Modifier.align(Alignment.TopStart))
-        Text("${minE.toInt()} m", fontSize = 11.sp, color = Stone, modifier = Modifier.align(Alignment.BottomStart).padding(bottom = 14.dp))
-        Text(Geo.fmtKm(total), fontSize = 11.sp, color = Stone, modifier = Modifier.align(Alignment.BottomEnd))
+        Text("${minE.toInt()} m", fontSize = 11.sp, color = Stone, modifier = Modifier.align(Alignment.BottomStart))
+    }
+    // échelle des distances sous la courbe (plus jamais par-dessus)
+    Row(Modifier.fillMaxWidth().padding(start = 48.dp, end = 4.dp, top = 2.dp)) {
+        Text("0", fontSize = 11.sp, color = Stone)
+        Spacer(Modifier.weight(1f))
+        Text(Geo.fmtKm(total / 2), fontSize = 11.sp, color = Stone)
+        Spacer(Modifier.weight(1f))
+        Text(Geo.fmtKm(total), fontSize = 11.sp, color = Stone)
+    }
     }
 }

@@ -20,6 +20,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,13 +53,15 @@ fun fmtDuration(ms: Long): String {
 }
 
 @Composable
-fun HikesList(onOpen: (Route) -> Unit, onFix: (String) -> Unit = {}) {
+fun HikesList(onOpenHike: (String) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val version by HikeStore.version.collectAsState()
-    var hikes by remember { mutableStateOf(emptyList<Hike>()) }
-    LaunchedEffect(version) { hikes = withContext(Dispatchers.IO) { HikeStore.all(ctx) } }
-    var toDelete by remember { mutableStateOf<Hike?>(null) }
+    // randos + vignette pré-calculée (hors du fil d'affichage : la liste reste fluide)
+    var hikes by remember { mutableStateOf<List<Pair<Hike, List<TP>>>?>(null) }
+    LaunchedEffect(version) {
+        hikes = withContext(Dispatchers.IO) { HikeStore.all(ctx).map { h -> h to thin(h.samples.map { TP(it.lat, it.lon, it.alt) }, 120) } }
+    }
 
     val hcAvailable = remember { HealthExport.available(ctx) }
     var hcOk by remember { mutableStateOf(true) }
@@ -66,93 +71,69 @@ fun HikesList(onOpen: (Route) -> Unit, onFix: (String) -> Unit = {}) {
             hcOk = HealthExport.hasAll(ctx)
             if (HealthExport.hasPermissions(ctx)) {
                 // envoie ce qui ne l'a pas encore été
-                HikeStore.all(ctx).filter { !it.exported }.forEach { h -> runCatching { HealthExport.export(ctx, h) } }
+                withContext(Dispatchers.IO) { HikeStore.all(ctx).filter { !it.exported }.forEach { h -> runCatching { HealthExport.export(ctx, h) } } }
             }
         }
     }
 
-    fun export(h: Hike) = scope.launch {
-        val msg = runCatching { withContext(Dispatchers.IO) { HealthExport.export(ctx, h) }; "Envoyée vers Samsung Health ✓" }
-            .getOrElse { "Samsung Health : ${it.message}" }
-        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-    }
-
-    Column {
-        ProfileCard()
-        if (!hcAvailable) {
-            Text("Health Connect n'est pas installé : nécessaire pour l'envoi vers Samsung Health.", style = MaterialTheme.typography.bodySmall, color = Color(0xFFB00020))
-        } else if (!hcOk) {
-            Button(onClick = { hcLauncher.launch(HealthExport.PERMISSIONS) }, modifier = Modifier.fillMaxWidth()) { Text("Autoriser Samsung Health") }
-            Text("Les randos seront ensuite envoyées automatiquement.", style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(8.dp))
-        }
-        if (hikes.isEmpty()) {
-            Text(
-                "Aucune rando enregistrée.\n\nSur la montre, quitte la carte en fin de rando : la sortie est enregistrée puis envoyée ici (téléphone à proximité).",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        val df = remember { SimpleDateFormat("EEE d MMM yyyy · HH:mm", Locale.FRANCE) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(hikes, key = { it.id }) { h ->
-                Card(
-                    Modifier.fillMaxWidth(),
-                    colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = Color.White),
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                      Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        val track = remember(h.id) { h.samples.map { TP(it.lat, it.lon, it.alt) } }
-                        RouteThumbnail(track, Modifier.size(64.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                        Text(h.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        Text(df.format(Date(h.start)), style = MaterialTheme.typography.bodySmall)
-                        Text(
-                            "${Geo.fmtKm(h.walked)} · ${fmtDuration(h.durationMs)} (en mouvement ${fmtDuration(h.movingMs)})",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        Text(
-                            "D+ ${h.ascent.toInt()} m · D- ${h.descent.toInt()} m" +
-                                (if (h.kcal > 0) " · 🔥 ${h.kcal} kcal" else "") +
-                                (if (h.avgBpm > 0) " · ♥ ${h.avgBpm}/${h.maxBpm}" else "") +
-                                if (h.marks.isNotEmpty()) " · 📍 ${h.marks.size} point(s)" else "",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        }
-                      }
-                        Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())) {
-                            TextButton(onClick = { onOpen(h.toRoute()) }) { Text("Carte") }
-                            TextButton(onClick = { onFix(h.id) }) { Text(if (h.corrected) "✓ Corrigée" else "✨ Corriger") }
-                            TextButton(onClick = { export(h) }) { Text(if (h.exported) "✓ S. Health" else "→ S. Health") }
-                            TextButton(onClick = {
-                                val safe = h.name.replace(Regex("[^A-Za-z0-9À-ÿ _-]"), "_").take(40)
-                                val f = File(ctx.cacheDir, "$safe ${SimpleDateFormat("yyyy-MM-dd", Locale.FRANCE).format(Date(h.start))}.gpx")
-                                f.writeText(HikeStore.gpx(h))
-                                val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
-                                ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/gpx+xml"; putExtra(Intent.EXTRA_STREAM, uri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }, "Exporter le GPX"))
-                            }) { Text("GPX") }
-                            TextButton(onClick = { toDelete = h }) { Text("Suppr.", color = Color(0xFFB00020)) }
-                        }
+    val list = hikes
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { ProfileCard() }
+        if (hcAvailable && !hcOk) item {
+            Surface(color = Color.White, shape = RoundedCornerShape(16.dp), onClick = { hcLauncher.launch(HealthExport.PERMISSIONS) }) {
+                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("❤", fontSize = 20.sp, color = Color(0xFFE03131))
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Relier à Samsung Health", fontWeight = FontWeight.SemiBold)
+                        Text("Tes randos y seront envoyées automatiquement.", style = MaterialTheme.typography.bodySmall, color = Stone)
                     }
+                    Text("Autoriser", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-    }
-
-    toDelete?.let { h ->
-        AlertDialog(
-            onDismissRequest = { toDelete = null },
-            title = { Text("Supprimer cette rando ?") },
-            text = { Text("${h.name}\n(Elle reste dans Samsung Health si elle y a été envoyée.)") },
-            confirmButton = { TextButton(onClick = { HikeStore.delete(ctx, h); toDelete = null }) { Text("Supprimer") } },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Annuler") } },
-        )
+        if (!hcAvailable) item {
+            Text("Health Connect n'est pas installé : il sert à l'envoi vers Samsung Health.", style = MaterialTheme.typography.bodySmall, color = Stone)
+        }
+        if (list != null && list.isEmpty()) item {
+            Column(Modifier.fillMaxWidth().padding(top = 32.dp, start = 24.dp, end = 24.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                Text("🥾", fontSize = 40.sp)
+                Spacer(Modifier.height(8.dp))
+                Text("Aucune rando enregistrée", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "En fin de rando, quitte la carte sur la montre : la sortie arrive ici dès que le téléphone est à proximité.",
+                    style = MaterialTheme.typography.bodyMedium, color = Stone, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        }
+        if (list != null) items(list, key = { it.first.id }) { (h, thumb) -> HikeRow(h, thumb) { onOpenHike(h.id) } }
     }
 }
 
+@Composable
+private fun HikeRow(h: Hike, thumb: List<TP>, onClick: () -> Unit) {
+    val df = remember { SimpleDateFormat("EEE d MMM yyyy", Locale.FRANCE) }
+    Surface(color = Color.White, shape = RoundedCornerShape(16.dp), onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            RouteThumbnail(thumb, Modifier.size(56.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(h.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "${Geo.fmtKm(h.walked)} · ${fmtDuration(h.durationMs)} · ↗ ${h.ascent.toInt()} m".replace("↗ ", "↗\u00a0").replace(" m", "\u00a0m"),
+                    fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2,
+                )
+                Text(
+                    df.format(Date(h.start)).replaceFirstChar { it.uppercase() } + (if (h.avgBpm > 0) " · ♥\u00a0${h.avgBpm}" else "") + (if (h.exported) " · S.\u00a0Health\u00a0✓" else ""),
+                    fontSize = 12.sp, color = Stone, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+            Text("›", fontSize = 22.sp, color = Stone, modifier = Modifier.padding(start = 6.dp))
+        }
+    }
+}
 
 /** Profil utilisé pour estimer les calories (envoyé à la montre). */
 object UserProfile {

@@ -147,6 +147,26 @@ tap_text "Itinéraires"; sleep 2; tap_text "Partage"; sleep 2; shot 21_partage_r
 tap_text "SMS de test"; sleep 4; shot 22_partage_test
 adb shell am force-stop fr.cedric.rando; sleep 1; adb shell am start -n fr.cedric.rando/.MainActivity; sleep 6
 tap_text "Partage"; sleep 2; shot 23_partage_apres_redemarrage
+# ---- historique : fiche détaillée d'une rando, correction de trace, appli réduite puis rouverte
+adb shell am force-stop fr.cedric.rando
+adb shell am start -n fr.cedric.rando/.MainActivity --es uitest hike; sleep 8
+tap_exact "Randos"; sleep 4; shot 40_randos_liste
+tap_text "Champs-"; sleep 10; shot 41_fiche_rando
+p=$(pos_text "Vitesse moy"); echo "metrics $p"
+adb shell input swipe 540 1900 540 1200 500; sleep 2; shot 42_fiche_courbes
+p=$(pos_text "Glisse le doigt"); if [ -n "$p" ]; then y=$(( ${p#* } + 260 )); adb shell input swipe 200 $y 800 $y 1500; sleep 2; shot 43_fiche_curseur; fi
+adb shell input swipe 540 1900 540 900 500; sleep 2; shot 44_fiche_km
+adb shell input swipe 540 1900 540 900 500; sleep 2; shot 45_fiche_zones
+tap_text "Vitesse"; sleep 3; shot 46_fiche_carte_vitesse
+adb shell input tap 1020 200; sleep 2; shot 47_menu
+tap_text "Corriger la trace"; sleep 45; shot 48_correction
+p=$(pos_text "Écart maximal"); if [ -n "$p" ]; then y=$(( ${p#* } + 90 )); adb shell input swipe 300 $y 800 $y 800; sleep 15; shot 49_correction_curseur; fi
+adb shell input keyevent KEYCODE_HOME; sleep 5
+adb shell am kill fr.cedric.rando; sleep 3
+adb shell pidof fr.cedric.rando || echo "processus bien arrêté"
+adb shell am start -n fr.cedric.rando/.MainActivity; sleep 20; shot 50_retour_apres_reduction
+tap_exact "Enregistrer"; sleep 6; shot 51_apres_enregistrer
+
 adb logcat -d -b crash > shots/crash.txt
 adb logcat -d | grep -iE "AndroidRuntime|FATAL|fr.cedric.rando" | tail -100 > shots/logcat.txt
 ls -la shots

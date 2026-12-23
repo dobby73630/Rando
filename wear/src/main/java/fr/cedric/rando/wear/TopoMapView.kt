@@ -582,23 +582,25 @@ class TopoMapView(context: Context) : View(context) {
     private fun drawAheadPage(c: Canvas, w: Float, h: Float) {
         c.drawColor(0xFF000000.toInt())
         c.drawText("À venir", w / 2, 50f, smallText)
-        val list = if (Nav.route.value == null) emptyList() else Ahead.list(basePois, 5)
+        val list = if (Nav.route.value == null) emptyList() else Ahead.list(basePois, 4)
         if (list.isEmpty()) c.drawText(if (Nav.route.value == null) "Pas d'itinéraire" else "Rien de notable", w / 2, h * 0.40f, text)
-        val name = Paint(text).apply { textSize = 24f; textAlign = Paint.Align.LEFT }
-        val info = Paint(label).apply { textAlign = Paint.Align.RIGHT }
+        val name = Paint(text).apply { textSize = 25f; textAlign = Paint.Align.LEFT; isFakeBoldText = true }
+        val info = Paint(label).apply { textAlign = Paint.Align.LEFT }
+        val r = w / 2
         list.forEachIndexed { i, it ->
-            val y = h * 0.21f + i * h * 0.115f
-            // le cadran est rond : les lignes du haut et du bas sont plus étroites
-            val inset = if (i == 0 || i == 4) w * 0.16f else w * 0.10f
-            val right = w - inset
-            val eta = it.eta?.let { e -> timeFmt.format(Date(e)) } ?: ""
-            val rightTxt = Geo.fmtKm(it.dist) + if (eta.isNotEmpty()) " · $eta" else ""
-            val maxName = right - inset - info.measureText(rightTxt) - 44f
+            // deux lignes par repère : le nom en entier, puis distance · heure
+            val y = h * 0.20f + i * h * 0.145f
+            // largeur réellement visible à cette hauteur sur le cadran rond
+            fun inset(yy: Float) = (r - kotlin.math.sqrt((r * r - (yy - h / 2) * (yy - h / 2)).coerceAtLeast(0f))) + 14f
+            val left = maxOf(inset(y), inset(y + 50f))
+            val right = w - left
+            val eta = it.eta?.let { e -> timeFmt.format(Date(e)) }
             var n = it.name
+            val maxName = right - left - 36f
             while (n.length > 3 && name.measureText(n) > maxName) n = n.dropLast(2) + "…"
-            c.drawText(it.icon, inset + 14f, y + 22f, smallText)
-            c.drawText(n, inset + 32f, y + 22f, name)
-            c.drawText(rightTxt, right, y + 22f, info)
+            c.drawText(it.icon, left + 14f, y + 24f, smallText)
+            c.drawText(n, left + 36f, y + 24f, name)
+            c.drawText("dans " + Geo.fmtKm(it.dist) + (eta?.let { e -> " · vers $e" } ?: ""), left + 36f, y + 50f, info)
         }
         // autonomie et météo
         val bat = Battery.percent.takeIf { it >= 0 }?.let { p -> "🔋 $p %" + (Battery.hoursLeft?.let { h -> " · ≈ ${h.toInt()} h" } ?: "") } ?: ""

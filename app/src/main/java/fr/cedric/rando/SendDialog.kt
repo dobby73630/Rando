@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
@@ -117,31 +119,26 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
                     if (!courseDone) { Spacer(Modifier.height(8.dp)); LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 } else if (status == null) {
                     if (target.route != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { mode = 0 }) {
-                            RadioButton(selected = mode == 0, onClick = { mode = 0 })
-                            Column {
-                                Text("⚡ Itinéraire seul · quelques secondes", fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    when {
-                                        !mapsChecked -> "Vérification des cartes de la montre…"
-                                        watchMaps == null -> "Montre injoignable : il partira dès qu'elle sera connectée."
-                                        cover == null || cover.first <= 0.0 -> "⚠ Aucune carte de la montre ne couvre ce tracé : guidage sans fond de carte."
-                                        cover.first < 0.9 -> "⚠ Les cartes de la montre couvrent ${(cover.first * 100).toInt()} % du tracé."
-                                        else -> "✓ Carte déjà sur la montre (${cover.second})."
-                                    },
-                                    fontSize = 12.sp,
-                                    color = if (cover != null && cover.first >= 0.9) Color(0xFF2F5D3A) else Color.Gray,
-                                )
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { mode = 1 }) {
-                            RadioButton(selected = mode == 1, onClick = { mode = 1 })
-                            Column {
-                                Text("🗺 Itinéraire + carte de la zone", fontWeight = FontWeight.SemiBold)
-                                Text("La carte reste sur la montre et servira aux autres itinéraires du coin.", fontSize = 12.sp, color = Color.Gray)
-                            }
-                        }
-                        Spacer(Modifier.height(6.dp))
+                        val okMap = cover != null && cover.first >= 0.9
+                        SendOption(
+                            selected = mode == 0, onClick = { mode = 0 },
+                            title = "Itinéraire seul", hint = "quelques secondes",
+                            detail = when {
+                                !mapsChecked -> "Vérification des cartes de la montre…"
+                                watchMaps == null -> "Montre injoignable : il partira dès qu'elle sera connectée."
+                                cover == null || cover.first <= 0.0 -> "⚠ Aucune carte de la montre ne couvre ce tracé."
+                                cover.first < 0.9 -> "⚠ Les cartes de la montre couvrent ${(cover.first * 100).toInt()} % du tracé."
+                                else -> "✓ Carte déjà sur la montre (${cover.second})."
+                            },
+                            detailColor = if (okMap) Color(0xFF2F5D3A) else if (cover != null) Color(0xFFE8590C) else Color.Gray,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SendOption(
+                            selected = mode == 1, onClick = { mode = 1 },
+                            title = "Itinéraire + carte de la zone", hint = "quelques minutes",
+                            detail = "La carte reste sur la montre pour les autres itinéraires du coin.", detailColor = Color.Gray,
+                        )
+                        Spacer(Modifier.height(12.dp))
                     }
                     OutlinedTextField(
                         value = packName, onValueChange = { packName = it }, singleLine = true,
@@ -220,4 +217,26 @@ fun SendDialog(target: SendTarget, onClose: () -> Unit) {
             else if (finished && js?.resumable == true) TextButton(onClick = { PackJob.dismiss(); onClose() }) { Text("Abandonner") }
         },
     )
+}
+
+
+/** Choix sous forme de carte : toute la zone est cliquable, le choix actif est encadré. */
+@Composable
+private fun SendOption(selected: Boolean, onClick: () -> Unit, title: String, hint: String, detail: String, detailColor: Color) {
+    androidx.compose.material3.Surface(
+        onClick = onClick, shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+        color = if (selected) Color(0xFFDCE8D5) else Color.White,
+        border = androidx.compose.foundation.BorderStroke(if (selected) 2.dp else 1.dp, if (selected) Color(0xFF2F5D3A) else Color(0xFFD5D1C6)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = selected, onClick = null)
+            androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
+            Column {
+                Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(hint, fontSize = 12.sp, color = Color.Gray)
+                Text(detail, fontSize = 12.sp, color = detailColor, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+    }
 }

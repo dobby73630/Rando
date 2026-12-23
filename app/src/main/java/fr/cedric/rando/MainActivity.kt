@@ -79,7 +79,21 @@ sealed class Screen {
     data object Live : Screen()
     data object Discover : Screen()
     data class Fix(val hikeId: String) : Screen()
+    data class HikeDetail(val hikeId: String) : Screen()
 }
+
+/** Écran gardé si Android ferme l'appli en arrière-plan : on revient exactement au même endroit. */
+val ScreenSaver = androidx.compose.runtime.saveable.Saver<androidx.compose.runtime.MutableState<Screen>, String>(
+    save = { st -> when (val s = st.value) { is Screen.Fix -> "fix:" + s.hikeId; is Screen.HikeDetail -> "hike:" + s.hikeId; is Screen.Live -> "live"; else -> "home" } },
+    restore = { v ->
+        mutableStateOf(when {
+            v.startsWith("fix:") -> Screen.Fix(v.removePrefix("fix:"))
+            v.startsWith("hike:") -> Screen.HikeDetail(v.removePrefix("hike:"))
+            v == "live" -> Screen.Live
+            else -> Screen.Home
+        })
+    },
+)
 
 /** Ce qu'on veut envoyer à la montre : un itinéraire, ou une zone sans tracé. */
 data class SendTarget(val name: String, val route: Route?, val zone: BBox?)
@@ -94,6 +108,7 @@ class MainActivity : ComponentActivity() {
         Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
         Configuration.getInstance().userAgentValue = USER_AGENT
         handleIntent(intent)
+        UiTest.handle(this, intent)
         WatchSync.load(this)
         setContent {
             RandoTheme { App(RouteStore(this), importUri) }
@@ -127,7 +142,7 @@ val OpenDiscover = mutableStateOf(false)
 fun App(store: RouteStore, importUri: MutableState<Uri?>) {
     val ctx = LocalContext.current
     val appScope = rememberCoroutineScope()
-    var screen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var screen by androidx.compose.runtime.saveable.rememberSaveable(saver = ScreenSaver) { mutableStateOf<Screen>(Screen.Home) }
     // onglet de l'accueil, gardé quand on revient du planificateur ; la Carte au démarrage
     var homeTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) }
     var routes by remember { mutableStateOf(store.all()) }
@@ -182,7 +197,7 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
             },
             onLive = { screen = Screen.Live },
             onDiscover = { homeTab = 0 },
-            onFixHike = { screen = Screen.Fix(it) },
+            onOpenHike = { screen = Screen.HikeDetail(it) },
             tab = homeTab, onTab = { homeTab = it },
             onImportedTrek = { r -> routes = store.all(); screen = Screen.Planner(r) },
         )
@@ -195,8 +210,13 @@ fun App(store: RouteStore, importUri: MutableState<Uri?>) {
             LiveScreen(onBack = { screen = Screen.Home }, onEdit = { st -> screen = Screen.Planner(null, st) })
         }
         is Screen.Fix -> {
+            val back = { screen = Screen.HikeDetail(s.hikeId) }
+            BackHandler { back() }
+            FixScreen(s.hikeId, onDone = back)
+        }
+        is Screen.HikeDetail -> {
             BackHandler { screen = Screen.Home }
-            FixScreen(s.hikeId, onDone = { screen = Screen.Home })
+            HikeDetailScreen(s.hikeId, onBack = { screen = Screen.Home }, onOpenRoute = { screen = Screen.Planner(it) }, onFix = { screen = Screen.Fix(it) })
         }
         is Screen.Planner -> {
             BackHandler { screen = Screen.Home }
@@ -240,7 +260,7 @@ fun HomeScreen(
     onShowJob: () -> Unit,
     onRename: (Route, String) -> Unit,
     onLive: () -> Unit,
-    onFixHike: (String) -> Unit,
+    onOpenHike: (String) -> Unit,
     onDiscover: () -> Unit,
     tab: Int,
     onTab: (Int) -> Unit,
@@ -269,7 +289,7 @@ fun HomeScreen(
                     Column {
                         Text("Carte Rando", fontWeight = FontWeight.Bold)
                         Text(
-                            when (tab) { 1 -> "${routes.size} itinéraire(s)"; 2 -> "Historique des sorties"; else -> "Sécurité" },
+                            when (tab) { 1 -> when (routes.size) { 0 -> "Aucun itinéraire"; 1 -> "1 itinéraire"; else -> "${routes.size} itinéraires" }; 2 -> "Historique des sorties"; else -> "Sécurité" },
                             fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f),
                         )
                     }
@@ -334,7 +354,7 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(10.dp))
             when (tab) {
-                2 -> HikesList(onOpen = onOpen, onFix = onFixHike)
+                2 -> HikesList(onOpenHike = onOpenHike)
                 3 -> ShareScreen()
                 else -> {
                     if (routes.isEmpty()) EmptyRoutes()
@@ -390,7 +410,7 @@ fun EmptyRoutes() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun RouteCard(r: Route, onOpen: () -> Unit, onSend: () -> Unit, onRename: () -> Unit, onGpx: () -> Unit, onDelete: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
@@ -400,20 +420,29 @@ fun RouteCard(r: Route, onOpen: () -> Unit, onSend: () -> Unit, onRename: () -> 
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            RouteThumbnail(r.points, Modifier.size(78.dp))
+            RouteThumbnail(r.points, Modifier.size(64.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(r.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${Geo.fmtKm(r.distance)}  ·  ↗ ${r.climb.first.toInt()} m  ·  ⏱ ${Effort.fmt(r.hours)}",
-                    fontSize = 13.sp, color = Stone,
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        val b = androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold)
+                        val nb = "\u00a0"
+                        pushStyle(b); append(Geo.fmtKm(r.distance).replace(" ", nb)); pop(); append(" · ")
+                        pushStyle(b.copy(color = UpColor)); append("↗${nb}${r.climb.first.toInt()}${nb}m"); pop()
+                    },
+                    fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // passe à la ligne plutôt que de couper (grands caractères)
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     DifficultyBadge(r.difficulty, r.sac)
-                    if (!r.editable) { Spacer(Modifier.width(6.dp)); StatChip("📄", "GPX") }
-                    if (r.markers.isNotEmpty()) { Spacer(Modifier.width(6.dp)); StatChip("📍", "${r.markers.size}") }
+                    StatChip("⏱", Effort.fmt(r.hours))
+                    if (!r.editable) StatChip("📄", "GPX")
+                    if (r.markers.isNotEmpty()) StatChip("📍", "${r.markers.size}")
                 }
                 // état sur la montre : reçu (✓), en attente de connexion (⏳)
                 val acks by WatchSync.acks.collectAsState()

@@ -757,25 +757,43 @@ fun DiscoverScreen(onBack: (() -> Unit)?, onImported: (Route) -> Unit, embedded:
 @Composable
 private fun HikeCard(h: Trek, onClick: () -> Unit) {
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
-        Row(Modifier.padding(10.dp)) {
-            h.photo?.let { NetImage(it, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))); Spacer(Modifier.width(10.dp)) }
+        Row(Modifier.padding(12.dp)) {
+            h.photo?.let { NetImage(it, Modifier.size(64.dp).clip(RoundedCornerShape(12.dp))); Spacer(Modifier.width(12.dp)) }
             Column(Modifier.weight(1f)) {
                 Text(h.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
                     (when (h.source) { HikeSource.OFFICIAL -> "★ "; HikeSource.C2C -> "▲ "; HikeSource.OPEN -> "◆ "; else -> "" }) + h.provider +
                         (h.departure.takeIf { it.isNotBlank() && it != "Boucle" }?.let { " · $it" } ?: ""),
-                    fontSize = 11.sp, color = if (h.source == HikeSource.OFFICIAL) Forest else Stone, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    fontSize = 12.sp, color = if (h.source == HikeSource.OFFICIAL) Forest else Stone, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(6.dp))
+                // chiffres en une ligne lisible, unités discrètes
+                Text(
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        val bold = androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold)
+                        var first = true
+                        fun part(v: String, color: Color? = null) {
+                            if (!first) append("  ·  "); first = false
+                            pushStyle(if (color != null) bold.copy(color = color) else bold); append(v); pop()
+                        }
+                        h.length?.let { part(Geo.fmtKm(it)) }
+                        h.ascent?.let { part("↗ ${it.toInt()} m", UpColor) }
+                        h.estHours?.let { part(Effort.fmt(it)) }
+                    },
+                    fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(4.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StatChip("📍", Geo.fmtKm(h.fromOrigin))
-                    h.length?.let { StatChip("↔", Geo.fmtKm(it)) }
-                    h.ascent?.let { StatChip("↗", "${it.toInt()} m", tint = UpColor.copy(alpha = 0.12f)) }
-                    h.estHours?.let { StatChip("⏱", Effort.fmt(it)) }
-                    if (h.loop == true) StatChip("⟲", "boucle")
-                    if (h.lake) StatChip("💧", "lac", tint = Color(0xFF1C7ED6).copy(alpha = 0.12f))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val lv = levelOf(h)
+                    if (lv in 1..4) {
+                        val c = Color(Effort.Level.entries[lv - 1].color)
+                        Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c)); Spacer(Modifier.width(5.dp))
+                    }
+                    Text(
+                        listOfNotNull("à ${Geo.fmtKm(h.fromOrigin)}", levelLabel(h), if (h.loop == true) "boucle" else null, if (h.lake) "💧 lac" else null).joinToString(" · "),
+                        fontSize = 12.sp, color = Stone, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                levelLabel(h)?.let { Text(it, fontSize = 11.sp, color = Stone, modifier = Modifier.padding(top = 2.dp)) }
             }
         }
     }
@@ -902,7 +920,8 @@ fun HikeDetail(h: Trek, origin: Triple<Double, Double, String>?, onBack: () -> U
                         val d = Geo.length(p); val (up, down) = Geo.climb(p)
                         Spacer(Modifier.height(8.dp))
                         // pour Camptocamp, la cotation T1-T4 fait foi : pas de niveau estimé qui la contredirait
-                        StatsRow(d, up, down, h.hours ?: Effort.hours(d, up, down), if (h.source == HikeSource.C2C) null else Effort.level(d, up, 0), 0)
+                        // la cotation du gestionnaire (déjà affichée) prime : pas de deuxième niveau contradictoire
+                        StatsRow(d, up, down, h.hours ?: Effort.hours(d, up, down), if (h.source == HikeSource.C2C || !h.difficulty.isNullOrBlank()) null else Effort.level(d, up, 0), 0)
                         val ref = h.ascent
                         if (computed && ref != null && kotlin.math.abs(up - ref) > 0.35 * ref) Text(
                             "⚠️ Le chemin calculé (D+ ${up.toInt()} m) ne correspond pas à la fiche Camptocamp (D+ ${ref.toInt()} m) : " +

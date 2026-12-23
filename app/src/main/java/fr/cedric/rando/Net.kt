@@ -354,7 +354,50 @@ object RoutingGraph {
             "out body qt;>;out skel qt;"
         val bytes = Overpass.query(q, 180_000)
             ?: return@withContext null
-        val els = runCatching { JSONObject(String(bytes)).getJSONArray("elements") }.getOrNull() ?: return@withContext null
+        parse(bytes)
+    }
+
+    /**
+     * Seulement les chemins à moins de [radius] m de la trace : 10 à 50 fois moins de données
+     * que tout le rectangle (et donc pas de « serveur saturé » ni de mémoire pleine).
+     */
+    suspend fun corridor(trace: List<TP>, radius: Int = 80): String? = withContext(Dispatchers.IO) {
+        if (trace.size < 2) return@withContext null
+        // trace simplifiée (≤ 180 points) : le couloir l'englobe largement
+        var tol = 15.0; var line = simplify(trace, tol)
+        while (line.size > 180) { tol *= 1.6; line = simplify(trace, tol) }
+        val r = radius + tol.toInt().coerceAtMost(120)
+        val coords = line.joinToString(",") { String.format(java.util.Locale.US, "%.5f,%.5f", it.lat, it.lon) }
+        val q = "[out:json][timeout:90];way[\"highway\"~\"^(${types.joinToString("|")})$\"](around:$r,$coords);out body qt;>;out skel qt;"
+        val bytes = Overpass.post(q, 120_000) ?: return@withContext null
+        parse(bytes)
+    }
+
+    /** Douglas-Peucker (mètres). */
+    fun simplify(pts: List<TP>, tol: Double): List<TP> {
+        if (pts.size < 3) return pts
+        val keep = BooleanArray(pts.size); keep[0] = true; keep[pts.size - 1] = true
+        val stack = ArrayDeque<Pair<Int, Int>>().apply { add(0 to pts.size - 1) }
+        val kx = 111320.0 * kotlin.math.cos(Math.toRadians(pts[0].lat))
+        while (stack.isNotEmpty()) {
+            val (a, b) = stack.removeLast()
+            if (b - a < 2) continue
+            val ax = pts[a].lon * kx; val ay = pts[a].lat * 110540.0
+            val dx = pts[b].lon * kx - ax; val dy = pts[b].lat * 110540.0 - ay
+            val l2 = dx * dx + dy * dy
+            var best = -1.0; var bi = -1
+            for (i in a + 1 until b) {
+                val px = pts[i].lon * kx - ax; val py = pts[i].lat * 110540.0 - ay
+                val d = if (l2 == 0.0) kotlin.math.sqrt(px * px + py * py) else kotlin.math.abs(px * dy - py * dx) / kotlin.math.sqrt(l2)
+                if (d > best) { best = d; bi = i }
+            }
+            if (best > tol) { keep[bi] = true; stack.add(a to bi); stack.add(bi to b) }
+        }
+        return pts.filterIndexed { i, _ -> keep[i] }
+    }
+
+    fun parse(bytes: ByteArray): String? {
+        val els = runCatching { JSONObject(String(bytes)).getJSONArray("elements") }.getOrNull() ?: return null
         val pos = HashMap<Long, Pair<Int, Int>>()
         for (i in 0 until els.length()) {
             val e = els.getJSONObject(i)
@@ -378,8 +421,8 @@ object RoutingGraph {
             }
             if (w.length() >= 3) ways.put(w)
         }
-        if (ways.length() == 0) return@withContext null
-        JSONObject().put("n", nodes).put("w", ways).toString()
+        if (ways.length() == 0) return null
+        return JSONObject().put("n", nodes).put("w", ways).toString()
     }
 }
 
@@ -397,13 +440,52 @@ object Overpass {
     )
     @Volatile private var preferred = 0
 
+    /**
+     * Vraie réponse JSON ? Certains serveurs renvoient une page HTML d'erreur avec le code 200 :
+     * il ne faut surtout pas la prendre pour un succès (ni retenir ce serveur comme « le bon »).
+     */
+    private fun valid(b: ByteArray?): Boolean {
+        if (b == null || b.isEmpty()) return false
+        val head = String(b, 0, minOf(b.size, 800)).trimStart()
+        return head.startsWith("{") && head.contains("\"elements\"") && !head.contains("runtime error")
+    }
+
+    private fun post1(url: String, body: ByteArray, timeoutMs: Int): ByteArray? = runCatching {
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = timeoutMs; c.requestMethod = "POST"; c.doOutput = true
+        c.setRequestProperty("User-Agent", USER_AGENT)
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        c.outputStream.use { it.write(body) }
+        if (c.responseCode != 200) null else c.inputStream.use { it.readBytes() }
+    }.getOrNull()
+
+    /** Requête longue (liste de coordonnées) : POST, et GET en secours (certains serveurs refusent l'un ou l'autre). */
+    fun post(q: String, timeoutMs: Int): ByteArray? {
+        val enc = URLEncoder.encode(q, "UTF-8")
+        val body = ("data=$enc").toByteArray()
+        for (round in 0..1) {
+            for (k in servers.indices) {
+                val i = (preferred + k) % servers.size
+                val b = post1(servers[i], body, timeoutMs)?.takeIf { valid(it) }
+                    ?: (if (enc.length < 6000) Http.getBytes(servers[i] + "?data=" + enc, timeoutMs)?.takeIf { valid(it) } else null)
+                if (b != null) { preferred = i; return b }
+            }
+            if (round == 0) Thread.sleep(2500)   // serveurs saturés : on patiente un peu et on refait un tour
+        }
+        Http.lastError = "serveurs OpenStreetMap saturés, réessaie dans quelques minutes"
+        return null
+    }
+
     fun query(q: String, timeoutMs: Int): ByteArray? {
         val enc = URLEncoder.encode(q, "UTF-8")
-        for (k in servers.indices) {
-            val i = (preferred + k) % servers.size
-            val b = Http.getBytes(servers[i] + "?data=" + enc, timeoutMs)
-            // une réponse « remark: runtime error » est du JSON valide mais vide : on tente ailleurs
-            if (b != null && !String(b, 0, minOf(b.size, 600)).contains("runtime error")) { preferred = i; return b }
+        for (round in 0..1) {
+            for (k in servers.indices) {
+                val i = (preferred + k) % servers.size
+                val b = Http.getBytes(servers[i] + "?data=" + enc, timeoutMs)?.takeIf { valid(it) }
+                    ?: post1(servers[i], ("data=$enc").toByteArray(), timeoutMs)?.takeIf { valid(it) }
+                if (b != null) { preferred = i; return b }
+            }
+            if (round == 0) Thread.sleep(2500)
         }
         Http.lastError = "serveurs OpenStreetMap saturés, réessaie dans quelques minutes"
         return null

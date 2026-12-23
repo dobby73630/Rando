@@ -188,9 +188,6 @@ fun StatsRow(dist: Double, up: Double, down: Double, hours: Double, level: Effor
         StatChip("↗", "${up.toInt()} m", tint = UpColor.copy(alpha = 0.12f))
         StatChip("↘", "${down.toInt()} m", tint = DownColor.copy(alpha = 0.12f))
         StatChip("⏱", Effort.fmt(hours))
-    }
-    if (level != null) {
-        Spacer(Modifier.height(6.dp))
-        DifficultyBadge(level, sac)
+        if (level != null) DifficultyBadge(level, sac)
     }
 }
