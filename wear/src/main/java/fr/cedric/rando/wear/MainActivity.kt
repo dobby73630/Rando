@@ -191,7 +191,8 @@ fun WearApp() {
     Scaffold(timeText = { TimeText() }) {
         when {
             // ---------------- accueil : 3 grandes tuiles ----------------
-            screen == "home" -> ScalingLazyColumn(Modifier.fillMaxSize()) {
+            // centré sur la tuile du milieu : les 3 tuiles tiennent à l'écran sans faire défiler
+            screen == "home" -> ScalingLazyColumn(Modifier.fillMaxSize(), state = androidx.wear.compose.foundation.lazy.rememberScalingLazyListState(initialCenterItemIndex = 2)) {
                 item { Text("⛰️ Carte Rando", style = MaterialTheme.typography.title3, color = green) }
                 item {
                     HomeTile("▶", "Rando libre", "découverte, sans itinéraire", Color(0xFF2F5D3A)) {
@@ -390,7 +391,7 @@ private fun fmtDur(ms: Long): String {
 @Composable
 private fun HomeTile(icon: String, title: String, info: String, bg: Color, onClick: () -> Unit) {
     Chip(
-        modifier = Modifier.fillMaxWidth().height(64.dp),
+        modifier = Modifier.fillMaxWidth().height(58.dp),
         onClick = onClick,
         label = { Text(title, style = MaterialTheme.typography.title3, maxLines = 1) },
         secondaryLabel = { Text(info, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },

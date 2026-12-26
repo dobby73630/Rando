@@ -17,8 +17,13 @@ object UiTest {
     fun handle(ctx: Context, i: Intent?) {
         if (!emulator) return
         if (i?.getStringExtra("uitest") == "done") {
-            // premier itinéraire marqué comme fait (section « Déjà faits »)
-            RouteStore(ctx).all().firstOrNull()?.let { RouteDone.mark(ctx, it.id, System.currentTimeMillis() - 86_400_000L) }
+            // deux itinéraires de démonstration (sans réseau) : l'un à faire, l'autre déjà fait
+            val st = RouteStore(ctx)
+            fun track(lat: Double, lon: Double) = (0..60).map { k -> TP(lat + 0.012 * sin(2 * PI * k / 60), lon + 0.016 * cos(2 * PI * k / 60), 900.0 + 200 * sin(PI * k / 60)) }
+            val todo = Route(id = "demotodo", name = "Tour du Revard par la Croix", importedTrack = track(45.66, 6.03))
+            val done = Route(id = "demodone", name = "Boucle de Chez Garins", importedTrack = track(45.62, 6.05))
+            st.save(todo); st.save(done)
+            RouteDone.mark(ctx, done.id, System.currentTimeMillis() - 86_400_000L)
             return
         }
         if (i?.getStringExtra("uitest") != "hike") return

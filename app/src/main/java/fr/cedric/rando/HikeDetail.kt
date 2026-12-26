@@ -166,7 +166,8 @@ class HikeAnalysis(
             var km = 1
             fun close(k1: Int, partial: Double) {
                 var u = 0.0; var d = 0.0; var r = Double.NaN
-                for (k in k0..k1) { val a = alt[k]; if (a.isNaN()) continue; if (r.isNaN()) r = a else { if (a > r) u += a - r else d += r - a; r = a } }
+                // même seuil de 3 m que pour le total (sinon le bruit d'altitude s'additionne)
+                for (k in k0..k1) { val a = alt[k]; if (a.isNaN()) continue; if (r.isNaN()) r = a else if (a - r >= 3) { u += a - r; r = a } else if (r - a >= 3) { d += r - a; r = a } }
                 val hh = (k0..k1).map { hr[it] }.filter { it > 0 }
                 splits.add(Split(km, partial, time[k1] - time[k0], u, d, if (hh.isEmpty()) 0 else hh.average().roundToInt()))
             }
@@ -362,7 +363,7 @@ fun HikeDetailScreen(hikeId: String, onBack: () -> Unit, onOpenRoute: (Route) ->
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; renaming = true })
                         DropdownMenuItem(text = { Text("Voir comme itinéraire") }, onClick = { menu = false; onOpenRoute(h.toRoute()) })
-                        DropdownMenuItem(text = { Text(if (h.altFixed) "Recaler l'altitude (relief IGN) ✓" else "Recaler l'altitude (relief IGN)") }, onClick = {
+                        DropdownMenuItem(text = { Text(if (h.altFixed) "Recaler l'altitude ✓" else "Recaler l'altitude (IGN)") }, onClick = {
                             menu = false
                             if (fixingAlt) return@DropdownMenuItem
                             fixingAlt = true
