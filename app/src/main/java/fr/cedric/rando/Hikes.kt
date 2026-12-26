@@ -29,7 +29,8 @@ import java.time.ZoneId
 const val PATH_HIKE = "/rando-hike/"
 const val PATH_HIKE_ACK = "/rando-hikeack/"
 
-class HikeSample(val t: Long, val lat: Double, val lon: Double, val alt: Double, val hr: Int)
+/** Point enregistré par la montre ; [baro] = altitude barométrique brute (versions récentes de la montre). */
+class HikeSample(val t: Long, val lat: Double, val lon: Double, val alt: Double, val hr: Int, val baro: Double = Double.NaN)
 
 /** Une rando enregistrée par la montre. */
 class Hike(val file: File, o: JSONObject) {
@@ -46,9 +47,14 @@ class Hike(val file: File, o: JSONObject) {
     val exported: Boolean = o.optBoolean("exported", false)
     val kcal: Int = o.optInt("kcal", 0)
     val corrected: Boolean = o.optBoolean("corrected", false)
+    /** Altitude recalée sur le relief (IGN). */
+    val altFixed: Boolean = o.optBoolean("altFixed", false)
+    /** Déjà passée par le traitement d'arrivée (nom, altitude, itinéraire reconnu). */
+    val processed: Boolean = o.optBoolean("processed", false)
     private fun parse(a: JSONArray) = (0 until a.length()).map {
         val p = a.getJSONArray(it)
-        HikeSample(p.getLong(0), p.getDouble(1), p.getDouble(2), if (p.isNull(3)) Double.NaN else p.getDouble(3), p.optInt(4))
+        HikeSample(p.getLong(0), p.getDouble(1), p.getDouble(2), if (p.isNull(3)) Double.NaN else p.getDouble(3), p.optInt(4),
+            if (p.length() > 5 && !p.isNull(5)) p.getDouble(5) else Double.NaN)
     }
     val samples: List<HikeSample> by lazy { parse(o.optJSONArray("samples") ?: JSONArray()) }
     /** Trace GPS d'origine si la trace a été corrigée. */
@@ -270,6 +276,13 @@ class PhoneListenerService : WearableListenerService() {
     private fun importHike(f: File, part: File, nodeId: String) {
         val ok = runCatching { JSONObject(part.readText()) }.isSuccess
         if (!ok) { part.delete(); return }
+        // déjà reçue et traitée (accusé perdu, la montre renvoie) : on garde notre version (nom, altitude, export)
+        val already = runCatching { JSONObject(f.readText()).optBoolean("processed") }.getOrDefault(false)
+        if (already) {
+            part.delete()
+            Wearable.getMessageClient(this).sendMessage(nodeId, PATH_HIKE_ACK + f.name.removeSuffix(".json"), ByteArray(0))
+            return
+        }
         // déjà reçue ? on garde l'état « exporté »
         val wasExported = runCatching { JSONObject(f.readText()).optBoolean("exported") }.getOrDefault(false)
         f.delete(); part.renameTo(f)
@@ -277,9 +290,11 @@ class PhoneListenerService : WearableListenerService() {
         HikeStore.version.value++
         val id = f.name.removeSuffix(".json")
         Wearable.getMessageClient(this).sendMessage(nodeId, PATH_HIKE_ACK + id, ByteArray(0))
-        // envoi automatique vers Samsung Health si autorisé
-        if (!wasExported) scope.launch {
-            runCatching {
+        scope.launch {
+            // altitude recalée sur le relief, itinéraire reconnu, nom lisible (avant Samsung Health : il reçoit la bonne version)
+            runCatching { HikeImport.process(this@PhoneListenerService, f, nodeId) }
+            // envoi automatique vers Samsung Health si autorisé
+            if (!wasExported) runCatching {
                 val h = Hike(f, JSONObject(f.readText()))
                 if (HealthExport.hasPermissions(this@PhoneListenerService)) HealthExport.export(this@PhoneListenerService, h)
             }

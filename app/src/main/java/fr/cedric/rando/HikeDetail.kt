@@ -289,6 +289,8 @@ fun HikeDetailScreen(hikeId: String, onBack: () -> Unit, onOpenRoute: (Route) ->
     var cursor by remember { mutableStateOf<Int?>(null) }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var fixingAlt by remember { mutableStateOf(false) }
     val ov = remember { ColoredTrackOverlay() }
     var mapRef by remember { mutableStateOf<MapView?>(null) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -358,7 +360,24 @@ fun HikeDetailScreen(hikeId: String, onBack: () -> Unit, onOpenRoute: (Route) ->
                 Box {
                     RoundButton("⋯") { menu = true }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; renaming = true })
                         DropdownMenuItem(text = { Text("Voir comme itinéraire") }, onClick = { menu = false; onOpenRoute(h.toRoute()) })
+                        DropdownMenuItem(text = { Text(if (h.altFixed) "Recaler l'altitude (relief IGN) ✓" else "Recaler l'altitude (relief IGN)") }, onClick = {
+                            menu = false
+                            if (fixingAlt) return@DropdownMenuItem
+                            fixingAlt = true
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val o = org.json.JSONObject(h.file.readText())
+                                        if (AltFix.apply(o)) { h.file.writeText(o.toString()); true } else false
+                                    }.getOrDefault(false)
+                                }
+                                fixingAlt = false
+                                if (ok) HikeStore.version.value++
+                                Toast.makeText(ctx, if (ok) "Altitude recalée sur le relief ✓" else "Relief introuvable : vérifie le réseau", Toast.LENGTH_LONG).show()
+                            }
+                        })
                         DropdownMenuItem(text = { Text(if (h.corrected) "Corriger la trace (déjà corrigée)" else "Corriger la trace") }, onClick = { menu = false; onFix(h.id) })
                         DropdownMenuItem(text = { Text(if (h.exported) "Renvoyer vers Samsung Health" else "Envoyer vers Samsung Health") }, onClick = {
                             menu = false
@@ -387,6 +406,10 @@ fun HikeDetailScreen(hikeId: String, onBack: () -> Unit, onOpenRoute: (Route) ->
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 16.dp)) {
             Spacer(Modifier.height(14.dp))
             Text(h.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (fixingAlt) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Spacer(Modifier.width(6.dp))
+                Text("Recalage de l'altitude sur le relief…", fontSize = 13.sp, color = Stone)
+            }
             val df = remember { SimpleDateFormat("EEEE d MMMM yyyy · HH:mm", Locale.FRANCE) }
             Text(df.format(Date(h.start)).replaceFirstChar { it.uppercase() } + statusLine(h), fontSize = 13.sp, color = Stone)
             if (a == null) {
@@ -453,6 +476,27 @@ fun HikeDetailScreen(hikeId: String, onBack: () -> Unit, onOpenRoute: (Route) ->
         }
     }
 
+    if (renaming) {
+        var tmp by remember { mutableStateOf(h.name) }
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Renommer la rando") },
+            text = { androidx.compose.material3.OutlinedTextField(value = tmp, onValueChange = { tmp = it }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val n = tmp.trim()
+                    renaming = false
+                    if (n.isNotBlank() && n != h.name) {
+                        HikeStore.update(h) { o -> o.put("name", n); o.put("autoName", false) }
+                        // le nouveau nom suit sur la montre
+                        scope.launch(Dispatchers.IO) { HikeImport.sendName(ctx, h.id, n) }
+                    }
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Annuler") } },
+        )
+    }
+
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
         title = { Text("Supprimer cette rando ?") },
@@ -463,6 +507,7 @@ fun HikeDetailScreen(hikeId: String, onBack: () -> Unit, onOpenRoute: (Route) ->
 }
 
 private fun statusLine(h: Hike) = buildString {
+    if (h.altFixed) append(" · altitude IGN")
     if (h.corrected) append(" · trace corrigée")
     if (h.exported) append(" · Samsung Health ✓")
 }

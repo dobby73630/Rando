@@ -15,7 +15,13 @@ object UiTest {
     private val emulator get() = Build.FINGERPRINT.contains("generic") || Build.HARDWARE.contains("ranchu") || Build.PRODUCT.contains("sdk")
 
     fun handle(ctx: Context, i: Intent?) {
-        if (!emulator || i?.getStringExtra("uitest") != "hike") return
+        if (!emulator) return
+        if (i?.getStringExtra("uitest") == "done") {
+            // premier itinéraire marqué comme fait (section « Déjà faits »)
+            RouteStore(ctx).all().firstOrNull()?.let { RouteDone.mark(ctx, it.id, System.currentTimeMillis() - 86_400_000L) }
+            return
+        }
+        if (i?.getStringExtra("uitest") != "hike") return
         // aller-retour sur les Champs-Élysées (avenue rectiligne : le recalage doit coller)
         val a = 48.87380 to 2.29500; val b = 48.86560 to 2.32120
         val rnd = java.util.Random(7)

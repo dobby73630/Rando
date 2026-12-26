@@ -38,7 +38,13 @@ object WatchSync {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("watchsync", Context.MODE_PRIVATE)
 
+    @Volatile private var loaded = false
+
+    /** État chargé une fois avant toute modification (sinon un service lancé seul effacerait l'état enregistré). */
+    private fun ensure(ctx: Context) { if (!loaded) load(ctx) }
+
     fun load(ctx: Context) {
+        loaded = true
         val p = prefs(ctx)
         acks.value = (p.getStringSet("acks", emptySet()) ?: emptySet()).mapNotNull { s ->
             runCatching { val o = JSONObject(s); o.getString("id") to Ack(o.getLong("t"), o.getDouble("c"), o.optString("m")) }.getOrNull()
@@ -88,6 +94,7 @@ object WatchSync {
 
     /** Retire l'itinéraire de la montre (supprimé sur le téléphone). */
     fun removeCourse(ctx: Context, id: String) {
+        ensure(ctx)
         runCatching {
             Wearable.getDataClient(ctx).deleteDataItems(android.net.Uri.Builder().scheme("wear").path(PATH_COURSE + id).build())
         }
@@ -108,6 +115,7 @@ object WatchSync {
     }
 
     fun onAck(ctx: Context, id: String, data: ByteArray) {
+        ensure(ctx)
         val o = runCatching { JSONObject(String(data)) }.getOrNull() ?: JSONObject()
         acks.value = acks.value + (id to Ack(System.currentTimeMillis(), o.optDouble("coverage", 0.0), o.optString("map")))
         pending.value = pending.value - id
@@ -115,6 +123,7 @@ object WatchSync {
     }
 
     fun onDeletedOnWatch(ctx: Context, id: String) {
+        ensure(ctx)
         acks.value = acks.value - id; pending.value = pending.value - id
         runCatching { Wearable.getDataClient(ctx).deleteDataItems(android.net.Uri.Builder().scheme("wear").path(PATH_COURSE + id).build()) }
         persist(ctx)

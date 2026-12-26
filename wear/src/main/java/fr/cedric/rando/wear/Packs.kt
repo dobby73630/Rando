@@ -213,6 +213,7 @@ class ReceiverService : WearableListenerService() {
             // le téléphone veut savoir quelles cartes sont sur la montre (pour proposer l'envoi léger)
             ev.path == PATH_MAPS_REQ -> Wearable.getMessageClient(this).sendMessage(ev.sourceNodeId, PATH_MAPS, CourseStore.mapsJson(this).toByteArray())
             ev.path.startsWith(PATH_HIKE_ACK) -> HikeStore.markSent(this, ev.path.removePrefix(PATH_HIKE_ACK))
+            ev.path.startsWith(PATH_HIKE_NAME) -> HikeStore.rename(this, ev.path.removePrefix(PATH_HIKE_NAME), String(ev.data, Charsets.UTF_8))
             // nouvel envoi d'un paquet : on repart de zéro
             ev.path.startsWith(PATH_RESET) -> safeDir(ev.path.removePrefix(PATH_RESET))?.let {
                 it.deleteRecursively(); PackStore.version.value++

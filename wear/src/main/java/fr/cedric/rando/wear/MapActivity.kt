@@ -171,6 +171,8 @@ class MapActivity : ComponentActivity(), SensorEventListener {
                 }
                 LiveSync.sendEnd(this)
                 NavService.stop(this); Nav.clear()
+                // les itinéraires recalculés pendant la rando ne servent plus : ils n'encombrent pas la liste
+                runCatching { PackStore.all(this).filter { it.id.startsWith("c_live-") }.forEach { PackStore.delete(this, it.id) } }
             }
         }
         super.onDestroy()

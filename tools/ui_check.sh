@@ -137,6 +137,11 @@ tap_text "Itinéraires"; sleep 3; shot 24_onglet_itineraires
 pos=$(pos_text "Mont Colombier"); [ -n "$pos" ] && { tap_exact "⌚"; sleep 6; shot 24b_envoi_montre; adb shell input swipe 540 1900 540 1100 400; sleep 2; shot 24c_envoi_montre_bas
   tap_text "Itinéraire seul"; sleep 2; shot 24d_envoi_mode_seul; tap_exact "Envoyer"; sleep 24; shot 24e_envoi_resultat
   tap_exact "Fermer"; sleep 2; shot 24f_carte_badge; }
+# itinéraires : section « Déjà faits »
+adb shell am force-stop fr.cedric.rando; adb shell am start -n fr.cedric.rando/.MainActivity --es uitest done; sleep 6
+tap_exact "Itinéraires"; sleep 3; shot 24g_itineraires_sections
+tap_text "Afficher"; sleep 2; shot 24h_deja_faits
+tap_text "Masquer"; sleep 1
 tap_text "Randos"; sleep 3; shot 25_onglet_randos
 tap_text "Partage"; sleep 3
 tap_text "Ton prénom"; sleep 1; adb shell input text "Cedric"; sleep 1
@@ -159,6 +164,8 @@ adb shell input swipe 540 1900 540 900 500; sleep 2; shot 44_fiche_km
 adb shell input swipe 540 1900 540 900 500; sleep 2; shot 45_fiche_zones
 tap_text "Vitesse"; sleep 3; shot 46_fiche_carte_vitesse
 adb shell input tap 1020 200; sleep 2; shot 47_menu
+tap_text "Recaler l'altitude"; sleep 20; shot 47b_altitude_recalee
+adb shell input tap 1020 200; sleep 2
 tap_text "Corriger la trace"; sleep 45; shot 48_correction
 p=$(pos_text "Écart maximal"); if [ -n "$p" ]; then y=$(( ${p#* } + 90 )); adb shell input swipe 300 $y 800 $y 800; sleep 15; shot 49_correction_curseur; fi
 adb shell input keyevent KEYCODE_HOME; sleep 5
