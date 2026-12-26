@@ -1,0 +1,100 @@
+12-26 22:45:15.572   545  1087 I ImeTracker: fr.cedric.rando:74e5f5a1: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-26 22:45:15.575  1616  1616 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1877 onStartInput(EditorInfo{inputType=0x0(NULL) imeOptions=0x0 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=-1 initialSelEnd=-1 initialCapsMode=0x0 hintText=null label=null packageName=fr.cedric.rando fieldId=0 fieldName=null extras=null}, false)
+12-26 22:45:17.095 10381 10381 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:45:17.098 10381 10381 I AndroidRuntime: Using default boot image
+12-26 22:45:17.098 10381 10381 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:45:17.161 10381 10381 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:45:18.179 10381 10381 D AndroidRuntime: Shutting down VM
+12-26 22:45:20.406 10404 10404 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:45:20.409 10404 10404 I AndroidRuntime: Using default boot image
+12-26 22:45:20.409 10404 10404 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:45:20.476 10404 10404 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:45:21.502 10404 10404 D AndroidRuntime: Shutting down VM
+12-26 22:45:22.579   545   894 I ImeTracker: fr.cedric.rando:7712cf33: onRequestHide at ORIGIN_SERVER_HIDE_INPUT reason HIDE_UNSPECIFIED_WINDOW
+12-26 22:45:22.580   545   894 I ImeTracker: fr.cedric.rando:7712cf33: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-26 22:45:22.585  1616  1616 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1877 onStartInput(EditorInfo{inputType=0x0(NULL) imeOptions=0x0 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=-1 initialSelEnd=-1 initialCapsMode=0x0 hintText=null label=null packageName=fr.cedric.rando fieldId=0 fieldName=null extras=null}, false)
+12-26 22:45:23.450  9962  9970 W fr.cedric.rando: Cleared Reference was only reachable from finalizer (only reported once)
+12-26 22:45:34.724   545  2403 W NotificationService: Toast already killed. pkg=fr.cedric.rando token=android.os.BinderProxy@b9040f8
+12-26 22:45:42.427 10436 10436 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:45:42.429 10436 10436 I AndroidRuntime: Using default boot image
+12-26 22:45:42.429 10436 10436 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:45:42.491 10436 10436 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:45:43.526 10436 10436 D AndroidRuntime: Shutting down VM
+12-26 22:45:46.230   545  2608 I ImeTracker: fr.cedric.rando:e3e29bc0: onRequestHide at ORIGIN_SERVER_HIDE_INPUT reason HIDE_UNSPECIFIED_WINDOW
+12-26 22:45:46.230   545  2608 I ImeTracker: fr.cedric.rando:e3e29bc0: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-26 22:45:46.232  1616  1616 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1877 onStartInput(EditorInfo{inputType=0x0(NULL) imeOptions=0x0 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=-1 initialSelEnd=-1 initialCapsMode=0x0 hintText=null label=null packageName=fr.cedric.rando fieldId=0 fieldName=null extras=null}, false)
+12-26 22:45:47.853 10465 10465 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:45:47.855 10465 10465 I AndroidRuntime: Using default boot image
+12-26 22:45:47.855 10465 10465 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:45:47.919 10465 10465 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:45:48.947 10465 10465 D AndroidRuntime: Shutting down VM
+12-26 22:45:49.846   545  2416 I ImeTracker: fr.cedric.rando:df7bf22e: onRequestHide at ORIGIN_SERVER_HIDE_INPUT reason HIDE_UNSPECIFIED_WINDOW
+12-26 22:45:49.846   545  2416 I ImeTracker: fr.cedric.rando:df7bf22e: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-26 22:45:49.848  1616  1616 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1877 onStartInput(EditorInfo{inputType=0x0(NULL) imeOptions=0x0 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=-1 initialSelEnd=-1 initialCapsMode=0x0 hintText=null label=null packageName=fr.cedric.rando fieldId=0 fieldName=null extras=null}, false)
+12-26 22:45:50.967  9962  9970 I fr.cedric.rando: Background young concurrent copying GC freed 403875(9654KB) AllocSpace objects, 3(124KB) LOS objects, 39% free, 12MB/20MB, paused 5.159ms,112us total 72.888ms
+12-26 22:46:34.862 10528 10528 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:46:34.865 10528 10528 I AndroidRuntime: Using default boot image
+12-26 22:46:34.865 10528 10528 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:46:34.928 10528 10528 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:46:35.950 10528 10528 D AndroidRuntime: Shutting down VM
+12-26 22:46:38.437 10552 10552 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:46:38.440 10552 10552 I AndroidRuntime: Using default boot image
+12-26 22:46:38.440 10552 10552 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:46:38.505 10552 10552 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:46:39.526 10552 10552 D AndroidRuntime: Shutting down VM
+12-26 22:46:41.555  9962  9970 I fr.cedric.rando: Background concurrent copying GC freed 711662(17MB) AllocSpace objects, 42(1820KB) LOS objects, 49% free, 8934KB/17MB, paused 81us,14us total 169.332ms
+12-26 22:46:56.339 10578 10578 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:46:56.342 10578 10578 I AndroidRuntime: Using default boot image
+12-26 22:46:56.342 10578 10578 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:46:56.403 10578 10578 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:46:57.421 10578 10578 D AndroidRuntime: Shutting down VM
+12-26 22:47:00.033   545   562 V WindowManager:     info={id=20 t=OPEN f=0x0 trk=0 r=[0@Point(0, 0)] c=[{WCT{RemoteToken{d26ebd1 Task{81a5085 #1 type=home}}} m=TO_FRONT f=SHOW_WALLPAPER|MOVE_TO_TOP leash=Surface(name=Task=1)/@0xd32203 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) d=0},{WCT{RemoteToken{27795b9 Task{86937e4 #14 type=standard A=10192:fr.cedric.rando}}} m=TO_BACK f=NONE leash=Surface(name=Task=14)/@0x3c03003 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) d=0},{null m=TO_FRONT f=IS_WALLPAPER leash=Surface(name=WallpaperWindowToken{2824364 token=android.os.Binder@8fd08f7})/@0x15d346e sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) d=0}]}
+12-26 22:47:04.887   545  2608 I ActivityManager: Killing 9962:fr.cedric.rando/u0a192 (adj 700): kill background
+12-26 22:47:04.887   545   573 W UsageStatsService: Unexpected activity event reported! (fr.cedric.rando/fr.cedric.rando.MainActivity event : 23 instanceId : 36467789)
+12-26 22:47:04.897   545  2602 V ActivityManager: Got obituary of 9962:fr.cedric.rando
+12-26 22:47:04.897   545  2599 I WindowManager: WIN DEATH: Window{93fca61 u0 fr.cedric.rando/fr.cedric.rando.MainActivity}
+12-26 22:47:04.897   545  2599 W InputManager-JNI: Input channel object '93fca61 fr.cedric.rando/fr.cedric.rando.MainActivity (client)' was disposed without first being removed with the input manager!
+12-26 22:47:07.922   545  2602 V SplashScreenExceptionList: SplashScreen checking exception for package fr.cedric.rando (target sdk:35) -> false
+12-26 22:47:07.923   545  2602 I ActivityTaskManager: START u0 {flg=0x10000000 cmp=fr.cedric.rando/.MainActivity} with LAUNCH_SINGLE_TASK from uid 2000 (BAL_ALLOW_PERMISSION) result code=2
+12-26 22:47:07.924   903   948 V WindowManagerShell: Transition requested: android.os.BinderProxy@424706c TransitionRequestInfo { type = OPEN, triggerTask = TaskInfo{userId=0 taskId=14 displayId=0 isRunning=true baseIntent=Intent { flg=0x10000000 cmp=fr.cedric.rando/.MainActivity } baseActivity=ComponentInfo{fr.cedric.rando/fr.cedric.rando.MainActivity} topActivity=ComponentInfo{fr.cedric.rando/fr.cedric.rando.MainActivity} origActivity=null realActivity=ComponentInfo{fr.cedric.rando/fr.cedric.rando.MainActivity} numActivities=1 lastActiveTime=1060570 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{android.window.IWindowContainerToken$Stub$Proxy@d4cf635} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=Rect(0, 128 - 0, 0) topActivityInfo=ActivityInfo{ec72aca fr.cedric.rando.MainActivity} launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=true isVisible=false isVisibleRequested=false isSleeping=false topActivityInSizeCompat=false topActivityEligibleForLetterboxEducation= false topActivityLetterboxed= false isFromDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 locusId=null displayAreaFeatureId=1 cameraCompatControlState=hidden}, remoteTransition = null, displayChange = null }
+12-26 22:47:07.925   903   948 D WindowManagerShell: onActivityRestartAttempt: ComponentInfo{fr.cedric.rando/fr.cedric.rando.MainActivity}
+12-26 22:47:07.931   545   575 I ActivityManager: Start proc 10645:fr.cedric.rando/u0a192 for next-top-activity {fr.cedric.rando/fr.cedric.rando.MainActivity}
+12-26 22:47:07.939   545   983 D CoreBackPreview: Window{95b2929 u0 Splash Screen fr.cedric.rando}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@fb75ddc, mPriority=0, mIsAnimationCallback=false}
+12-26 22:47:07.999 10645 10645 I fr.cedric.rando: Using CollectorTypeCC GC.
+12-26 22:47:08.001 10645 10645 W fr.cedric.rando: Unexpected CPU variant for x86: x86_64.
+12-26 22:47:08.001 10645 10645 W fr.cedric.rando: Known variants: atom, sandybridge, silvermont, goldmont, goldmont-plus, tremont, kabylake, default
+12-26 22:47:08.005 10645 10645 E fr.cedric.rando: Not starting debugger since process cannot load the jdwp agent.
+12-26 22:47:08.038   545   562 V WindowManager: Sent Transition #21 createdAt=12-26 22:47:07.921 via request=TransitionRequestInfo { type = OPEN, triggerTask = TaskInfo{userId=0 taskId=14 displayId=0 isRunning=true baseIntent=Intent { flg=0x10000000 cmp=fr.cedric.rando/.MainActivity } baseActivity=ComponentInfo{fr.cedric.rando/fr.cedric.rando.MainActivity} topActivity=ComponentInfo{fr.cedric.rando/fr.cedric.rando.MainActivity} origActivity=null realActivity=ComponentInfo{fr.cedric.rando/fr.cedric.rando.MainActivity} numActivities=1 lastActiveTime=1060570 supportsMultiWindow=true resizeMode=1 isResizeable=true minWidth=-1 minHeight=-1 defaultMinSize=220 token=WCT{RemoteToken{27795b9 Task{86937e4 #14 type=standard A=10192:fr.cedric.rando}}} topActivityType=1 pictureInPictureParams=null shouldDockBigOverlays=false launchIntoPipHostTaskId=-1 lastParentTaskIdBeforePip=-1 displayCutoutSafeInsets=Rect(0, 128 - 0, 0) topActivityInfo=ActivityInfo{44a7bc8 fr.cedric.rando.MainActivity} launchCookies=[] positionInParent=Point(0, 0) parentTaskId=-1 isFocused=true isVisible=false isVisibleRequested=false isSleeping=false topActivityInSizeCompat=false topActivityEligibleForLetterboxEducation= false topActivityLetterboxed= false isFromDoubleTap= false topActivityLetterboxVerticalPosition= -1 topActivityLetterboxHorizontalPosition= -1 topActivityLetterboxWidth=-1 topActivityLetterboxHeight=-1 locusId=null displayAreaFeatureId=1 cameraCompatControlState=hidden}, remoteTransition = null, displayChange = null }
+12-26 22:47:08.038   545   562 V WindowManager:     info={id=21 t=OPEN f=0x0 trk=0 r=[0@Point(0, 0)] c=[{WCT{RemoteToken{27795b9 Task{86937e4 #14 type=standard A=10192:fr.cedric.rando}}} m=TO_FRONT f=MOVE_TO_TOP leash=Surface(name=Task=14)/@0x3c03003 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) d=0},{WCT{RemoteToken{d26ebd1 Task{81a5085 #1 type=home}}} m=TO_BACK f=SHOW_WALLPAPER leash=Surface(name=Task=1)/@0xd32203 sb=Rect(0, 0 - 1080, 2400) eb=Rect(0, 0 - 1080, 2400) d=0}]}
+12-26 22:47:08.078 10645 10645 D nativeloader: Configuring clns-6 for other apk /data/app/~~pnv7vC-IW-cmsKaA4FU_ZA==/fr.cedric.rando-rfXcd8iYs3Sr2JcAc64cAQ==/base.apk. target_sdk_version=35, uses_libraries=, library_path=/data/app/~~pnv7vC-IW-cmsKaA4FU_ZA==/fr.cedric.rando-rfXcd8iYs3Sr2JcAc64cAQ==/lib/x86_64:/data/app/~~pnv7vC-IW-cmsKaA4FU_ZA==/fr.cedric.rando-rfXcd8iYs3Sr2JcAc64cAQ==/base.apk!/lib/x86_64, permitted_path=/data:/mnt/expand:/data/user/0/fr.cedric.rando
+12-26 22:47:08.090 10645 10645 V GraphicsEnvironment: ANGLE GameManagerService for fr.cedric.rando: false
+12-26 22:47:08.091 10645 10645 V GraphicsEnvironment: fr.cedric.rando is not listed in per-application setting
+12-26 22:47:08.142 10645 10645 I StorageUtils: /data/user/0/fr.cedric.rando/files is writable
+12-26 22:47:08.143 10645 10645 I StorageUtils: /storage/emulated/0/Android/data/fr.cedric.rando/files is writable
+12-26 22:47:08.143 10645 10645 I StorageUtils: /data/user/0/fr.cedric.rando/files is writable
+12-26 22:47:08.144 10645 10645 I StorageUtils: /storage/emulated/0/Android/data/fr.cedric.rando/files is writable
+12-26 22:47:08.222   545  2599 D CoreBackPreview: Window{77397d1 u0 fr.cedric.rando/fr.cedric.rando.MainActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@738a20e, mPriority=0, mIsAnimationCallback=false}
+12-26 22:47:08.513   545   562 I ActivityTaskManager: Displayed fr.cedric.rando/.MainActivity for user 0: +591ms
+12-26 22:47:08.535   545   618 D CoreBackPreview: Window{95b2929 u0 Splash Screen fr.cedric.rando EXITING}: Setting back callback null
+12-26 22:47:08.536   545   618 W InputManager-JNI: Input channel object '95b2929 Splash Screen fr.cedric.rando (client)' was disposed without first being removed with the input manager!
+12-26 22:47:09.111   545  2599 I ImeTracker: fr.cedric.rando:e321797a: onRequestHide at ORIGIN_SERVER_HIDE_INPUT reason HIDE_UNSPECIFIED_WINDOW
+12-26 22:47:09.111   545  2599 I ImeTracker: fr.cedric.rando:e321797a: onCancelled at PHASE_SERVER_SHOULD_HIDE
+12-26 22:47:09.113  1616  1616 I GoogleInputMethodService: GoogleInputMethodService.onStartInput():1877 onStartInput(EditorInfo{inputType=0x0(NULL) imeOptions=0x0 privateImeOptions=null actionName=UNSPECIFIED actionLabel=null actionId=0 initialSelStart=-1 initialSelEnd=-1 initialCapsMode=0x0 hintText=null label=null packageName=fr.cedric.rando fieldId=0 fieldName=null extras=null}, false)
+12-26 22:47:14.054 10645 10716 D ProfileInstaller: Skipping profile installation for fr.cedric.rando
+12-26 22:47:27.981 10717 10717 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:47:27.984 10717 10717 I AndroidRuntime: Using default boot image
+12-26 22:47:27.984 10717 10717 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:47:28.048 10717 10717 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:47:29.070 10717 10717 D AndroidRuntime: Shutting down VM
+12-26 22:47:31.561 10740 10740 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:47:31.564 10740 10740 I AndroidRuntime: Using default boot image
+12-26 22:47:31.564 10740 10740 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:47:31.633 10740 10740 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:47:32.675 10740 10740 D AndroidRuntime: Shutting down VM
+12-26 22:47:33.611 10645 10654 I fr.cedric.rando: Background young concurrent copying GC freed 83669(2539KB) AllocSpace objects, 18(1344KB) LOS objects, 25% free, 6269KB/8456KB, paused 6.085ms,9us total 40.113ms
+12-26 22:47:35.891   545  2599 W NotificationService: Toast already killed. pkg=fr.cedric.rando token=android.os.BinderProxy@4683e9a
+12-26 22:47:39.608 10794 10794 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-26 22:47:39.610 10794 10794 I AndroidRuntime: Using default boot image
+12-26 22:47:39.610 10794 10794 I AndroidRuntime: Leaving lock profiling enabled
+12-26 22:47:39.673 10794 10794 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-26 22:47:40.719 10794 10794 D AndroidRuntime: Shutting down VM
