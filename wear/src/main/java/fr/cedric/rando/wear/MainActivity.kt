@@ -192,8 +192,7 @@ fun WearApp() {
         when {
             // ---------------- accueil : 3 grandes tuiles ----------------
             // centré sur la tuile du milieu : les 3 tuiles tiennent à l'écran sans faire défiler
-            screen == "home" -> ScalingLazyColumn(Modifier.fillMaxSize(), state = androidx.wear.compose.foundation.lazy.rememberScalingLazyListState(initialCenterItemIndex = 2)) {
-                item { Text("⛰️ Carte Rando", style = MaterialTheme.typography.title3, color = green) }
+            screen == "home" -> ScalingLazyColumn(Modifier.fillMaxSize(), state = androidx.wear.compose.foundation.lazy.rememberScalingLazyListState(initialCenterItemIndex = 1)) {
                 item {
                     HomeTile("▶", "Rando libre", "découverte, sans itinéraire", Color(0xFF2F5D3A)) {
                         if (packs.isEmpty()) ctx.startActivity(Intent(ctx, MapActivity::class.java).putExtra("free", true)) else screen = "free"
@@ -259,8 +258,8 @@ fun WearApp() {
                     val start = p.route[0]
                     val noMap = p.layers.isEmpty() && mapZones.none { it.bbox!!.contains(start.lat, start.lon) }
                     val info = buildString {
-                        append(Geo.fmtKm(p.distance)).append(" · ↗").append(p.ascent.toInt()).append(" m")
-                        if (here0 != null) append(" · à ").append(Geo.fmtKm(Geo.dist(here0.lat, here0.lon, start.lat, start.lon)))
+                        append(Geo.fmtKm(p.distance).replace(" ", "\u00a0")).append(" · ↗").append(p.ascent.toInt()).append("\u00a0m")
+                        if (here0 != null) append(" · à\u00a0").append(Geo.fmtKm(Geo.dist(here0.lat, here0.lon, start.lat, start.lon)).replace(" ", "\u00a0"))
                         if (noMap) append(" · sans carte")
                     }
                     PackChip(p, info, "🥾", deleteMode, renameMode, onClick = {
@@ -302,7 +301,7 @@ fun WearApp() {
                         onClick = { screen = "hike:" + h.id },
                         label = { Text(h.name, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
                         secondaryLabel = {
-                            Text(dayFmt.format(java.util.Date(h.start)) + " · " + Geo.fmtKm(h.walked) + " · ↗" + h.ascent.toInt() + " m" + if (h.sent) "" else " · ⏳",
+                            Text((dayFmt.format(java.util.Date(h.start)) + " · " + Geo.fmtKm(h.walked) + " · ↗" + h.ascent.toInt() + " m").replace(" km", "\u00a0km").replace(" m", "\u00a0m"),
                                 maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         },
                         icon = { Text(if (h.sent) "✓" else "⏳") },
