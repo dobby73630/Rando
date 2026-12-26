@@ -15,7 +15,18 @@ object UiTest {
     private val emulator get() = Build.FINGERPRINT.contains("generic") || Build.HARDWARE.contains("ranchu") || Build.PRODUCT.contains("sdk")
 
     fun handle(ctx: Context, i: Intent?) {
-        if (!emulator || i?.getStringExtra("uitest") != "hike") return
+        if (!emulator) return
+        if (i?.getStringExtra("uitest") == "done") {
+            // deux itinéraires de démonstration (sans réseau) : l'un à faire, l'autre déjà fait
+            val st = RouteStore(ctx)
+            fun track(lat: Double, lon: Double) = (0..60).map { k -> TP(lat + 0.012 * sin(2 * PI * k / 60), lon + 0.016 * cos(2 * PI * k / 60), 900.0 + 200 * sin(PI * k / 60)) }
+            val todo = Route(id = "demotodo", name = "Tour du Revard par la Croix", importedTrack = track(45.66, 6.03))
+            val done = Route(id = "demodone", name = "Boucle de Chez Garins", importedTrack = track(45.62, 6.05))
+            st.save(todo); st.save(done)
+            RouteDone.mark(ctx, done.id, System.currentTimeMillis() - 86_400_000L)
+            return
+        }
+        if (i?.getStringExtra("uitest") != "hike") return
         // aller-retour sur les Champs-Élysées (avenue rectiligne : le recalage doit coller)
         val a = 48.87380 to 2.29500; val b = 48.86560 to 2.32120
         val rnd = java.util.Random(7)

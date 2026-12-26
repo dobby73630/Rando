@@ -223,6 +223,9 @@ class ActiveRoute(val pts: List<TP>, val isReturn: Boolean = false) {
 
 /** État de navigation partagé entre le service GPS et l'écran carte. */
 object Nav {
+    /** Altitude GPS ramenée au niveau de la mer (null tant qu'elle n'est pas connue). Fournie par le service. */
+    @Volatile var mslAltitude: Double? = null
+
     val fix = MutableStateFlow<NavFix?>(null)
     val progress = MutableStateFlow<Progress?>(null)
     val route = MutableStateFlow<ActiveRoute?>(null)
@@ -350,7 +353,7 @@ object Nav {
         synchronized(samples) {
             val last = samples.lastOrNull()
             if (last == null || f.time - last.t > 15_000 || Geo.dist(last.lat, last.lon, f.lat, f.lon) > 5) {
-                samples.add(HikeSample(f.time, f.lat, f.lon, alt, hr))
+                samples.add(HikeSample(f.time, f.lat, f.lon, alt, hr, baroAlt))
             }
         }
     }
@@ -507,6 +510,7 @@ object Nav {
         synchronized(samples) { samples.clear() }
         stats.value = Stats(start = System.currentTimeMillis())
         lastStatFix = null; altRef = Double.NaN; baroOffset = Double.NaN; hrSum = 0; hrCount = 0
+        calibVals.clear(); calibStart = 0L; calibDone = false
     }
 
     fun onHeartRate(bpm: Int) {
@@ -536,14 +540,40 @@ object Nav {
         if (up != s.ascent || down != s.descent) stats.value = s.copy(ascent = up, descent = down)
     }
 
-    /** Altitude de référence au point où l'on est : celle du tracé (fiable) si on est dessus. */
-    private fun referenceAltitude(f: NavFix, p: Progress?): Double? {
+    /** Altitude du tracé (relief de la carte, fiable) au point où l'on est, si on est dessus. */
+    private fun routeAltitude(p: Progress?): Double? {
         val r = route.value
         if (r != null && p != null && p.offRoute < 30) {
             val a = r.pts[p.index].ele; val b = r.pts[p.index + 1].ele
             if (!a.isNaN() && !b.isNaN()) return a + (b - a) * p.t
         }
-        return if (f.altitude != null && f.accuracy < 15) f.altitude else null
+        return null
+    }
+
+    /** Altitude de référence (sans baromètre) : celle du tracé si on est dessus, sinon le GPS. */
+    private fun referenceAltitude(f: NavFix, p: Progress?): Double? =
+        routeAltitude(p) ?: if (f.altitude != null && f.accuracy < 15) f.altitude else null
+
+    // Calage du baromètre : UNE seule fois en début de rando, puis plus jamais (sinon la courbe fait des
+    // « marches » quand on change de référence, par exemple en rejoignant un itinéraire).
+    private val calibVals = ArrayList<Double>()
+    private var calibStart = 0L
+    private var calibDone = false
+
+    private fun calibrate(f: NavFix, p: Progress?) {
+        if (calibDone || baroAlt.isNaN()) return
+        val onRoute = routeAltitude(p)
+        if (onRoute != null) {
+            // départ sur l'itinéraire : son altitude vient du relief de la carte, on la prend telle quelle
+            baroOffset = onRoute - baroAlt; calibDone = true; return
+        }
+        val g = f.altitude ?: return
+        if (f.accuracy >= 15) return
+        if (calibStart == 0L) calibStart = f.time
+        calibVals.add(g - baroAlt)
+        // médiane : quelques mesures GPS aberrantes ne comptent pas
+        baroOffset = calibVals.sorted()[calibVals.size / 2]
+        if (calibVals.size >= 15 || (f.time - calibStart > 120_000 && calibVals.size >= 3)) calibDone = true
     }
 
     /** Altitude affichée (le D+/D- est compté à part). */
@@ -553,13 +583,12 @@ object Nav {
 
     private fun updateStats(f: NavFix, p: Progress?) {
         // altitude : baromètre recalé en douceur, sinon GPS
-        val ref = referenceAltitude(f, p)
         if (!baroAlt.isNaN()) {
-            if (ref != null) baroOffset = if (baroOffset.isNaN()) ref - baroAlt else baroOffset + (ref - baroAlt - baroOffset) * 0.05
+            calibrate(f, p)
             if (!baroOffset.isNaN()) updateAltitude(baroAlt + baroOffset)
         } else if (f.altitude != null) {
             // pas de baromètre : altitude GPS lissée, seuil plus large (le GPS est imprécis en altitude)
-            val a = ref ?: f.altitude
+            val a = referenceAltitude(f, p) ?: f.altitude
             updateAltitude(a)
             if (f.accuracy < 20) {
                 climbSmooth = if (climbSmooth.isNaN()) a else climbSmooth + (a - climbSmooth) * 0.2
@@ -601,7 +630,7 @@ object Nav {
         val f = NavFix(
             l.latitude, l.longitude, l.accuracy,
             if (l.hasBearing() && l.hasSpeed() && l.speed > 0.6f) l.bearing else null,
-            if (l.hasAltitude()) l.altitude else null, l.time,
+            mslAltitude, l.time,
         )
         fix.value = f
         if (l.accuracy < 40) synchronized(breadcrumb) {
@@ -875,7 +904,38 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
 
     private val rerouteExec = java.util.concurrent.Executors.newSingleThreadExecutor()
 
+    /**
+     * Écart entre l'altitude GPS brute (mesurée au-dessus de l'ellipsoïde WGS84) et l'altitude réelle
+     * au-dessus du niveau de la mer : environ +50 m en Savoie. Calculé à part (lecture de fichiers),
+     * puis réutilisé tant qu'on reste dans le même coin.
+     */
+    @Volatile private var geoidN = Double.NaN
+    @Volatile private var geoidAt: TP? = null
+    @Volatile private var geoidBusy = false
+    private val geoidExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun seaLevel(l: Location): Double? {
+        if (!l.hasAltitude()) return null
+        if (Build.VERSION.SDK_INT >= 34 && l.hasMslAltitude()) return l.mslAltitudeMeters
+        if (Build.VERSION.SDK_INT < 34) return null   // pas de conversion possible : on n'utilise pas l'altitude GPS
+        val at = geoidAt
+        if ((at == null || Geo.dist(at.lat, at.lon, l.latitude, l.longitude) > 2000) && !geoidBusy) {
+            geoidBusy = true
+            val copy = Location(l)
+            geoidExec.execute {
+                if (Build.VERSION.SDK_INT >= 34) runCatching {
+                    android.location.altitude.AltitudeConverter().addMslAltitudeToLocation(applicationContext, copy)
+                    if (copy.hasMslAltitude()) { geoidN = copy.altitude - copy.mslAltitudeMeters; geoidAt = TP(copy.latitude, copy.longitude) }
+                }
+                geoidBusy = false
+            }
+        }
+        val n = geoidN
+        return if (n.isNaN()) null else l.altitude - n
+    }
+
     override fun onLocationChanged(location: Location) {
+        Nav.mslAltitude = seaLevel(location)
         Nav.rerouteTarget()?.let { (here, j) ->
             val target = Nav.route.value?.pts?.getOrNull(j)
             if (target != null) {
@@ -908,7 +968,7 @@ class NavService : Service(), LocationListener, android.hardware.SensorEventList
         flushSpeech()
         LiveSync.maybeSend(this)
         // sécurité et autonomie
-        if (location.hasAltitude()) Storm.onGpsAltitude(location.altitude, location.accuracy)
+        Nav.mslAltitude?.let { Storm.onGpsAltitude(it, location.accuracy) }
         val now = System.currentTimeMillis()
         if (now - lastBattery > 60_000) { lastBattery = now; Battery.sample(this) }
         if (SafetyMonitor.enabled(this) && SafetyMonitor.onLocation(location.latitude, location.longitude)) onPrompt()

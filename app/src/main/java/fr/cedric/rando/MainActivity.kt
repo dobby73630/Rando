@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -57,6 +58,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -110,6 +112,13 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         UiTest.handle(this, intent)
         WatchSync.load(this)
+        // randos reçues avant cette version : on leur donne aussi un nom lisible, l'altitude IGN et
+        // on range les itinéraires déjà faits (une fois, en arrière-plan)
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            HikeStore.all(this@MainActivity).filter { !it.processed }.take(40).forEach { h ->
+                runCatching { HikeImport.process(this@MainActivity, h.file, null) }
+            }
+        }
         setContent {
             RandoTheme { App(RouteStore(this), importUri) }
         }
@@ -358,14 +367,40 @@ fun HomeScreen(
                 3 -> ShareScreen()
                 else -> {
                     if (routes.isEmpty()) EmptyRoutes()
+                    // « À faire » d'abord ; ceux déjà parcourus sont rangés à part (repliés)
+                    val doneVersion by RouteDone.version.collectAsState()
+                    val doneAt = remember(routes, doneVersion) { routes.associate { it.id to RouteDone.get(ctx, it.id) } }
+                    val todo = routes.filter { (doneAt[it.id] ?: 0L) == 0L }
+                    val done = routes.filter { (doneAt[it.id] ?: 0L) > 0L }.sortedByDescending { doneAt[it.id] }
+                    var showDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(bottom = 90.dp),
                     ) {
-                        items(routes, key = { it.id }) { r ->
+                        if (done.isNotEmpty() && todo.isNotEmpty()) item(key = "h-todo") {
+                            Text("À FAIRE · ${todo.size}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Stone, letterSpacing = 0.5.sp)
+                        }
+                        if (done.isNotEmpty() && todo.isEmpty()) item(key = "h-none") {
+                            Text("Tout est fait ! Prépare une nouvelle rando avec « Nouvel itinéraire » ou « 🔍 Chercher ».", fontSize = 14.sp, color = Stone)
+                        }
+                        items(todo, key = { it.id }) { r ->
                             RouteCard(
                                 r, onOpen = { onOpen(r) }, onSend = { onSend(r) }, onRename = { toRename = r },
                                 onGpx = { shareGpx(ctx, r) }, onDelete = { toDelete = r },
+                                doneAt = 0L, onToggleDone = { RouteDone.mark(ctx, r.id, System.currentTimeMillis()) },
+                            )
+                        }
+                        if (done.isNotEmpty()) item(key = "h-done") {
+                            Row(Modifier.fillMaxWidth().clickable { showDone = !showDone }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("DÉJÀ FAITS · ${done.size}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Stone, letterSpacing = 0.5.sp, modifier = Modifier.weight(1f))
+                                    Text(if (showDone) "Masquer ▴" else "Afficher ▾", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        if (showDone) items(done, key = { "d" + it.id }) { r ->
+                            RouteCard(
+                                r, onOpen = { onOpen(r) }, onSend = { onSend(r) }, onRename = { toRename = r },
+                                onGpx = { shareGpx(ctx, r) }, onDelete = { toDelete = r },
+                                doneAt = doneAt[r.id] ?: 0L, onToggleDone = { RouteDone.unmark(ctx, r.id) },
                             )
                         }
                     }
@@ -412,7 +447,10 @@ fun EmptyRoutes() {
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun RouteCard(r: Route, onOpen: () -> Unit, onSend: () -> Unit, onRename: () -> Unit, onGpx: () -> Unit, onDelete: () -> Unit) {
+fun RouteCard(
+    r: Route, onOpen: () -> Unit, onSend: () -> Unit, onRename: () -> Unit, onGpx: () -> Unit, onDelete: () -> Unit,
+    doneAt: Long = 0L, onToggleDone: () -> Unit = {},
+) {
     var menu by remember { mutableStateOf(false) }
     Card(
         onClick = onOpen, modifier = Modifier.fillMaxWidth(),
@@ -444,6 +482,10 @@ fun RouteCard(r: Route, onOpen: () -> Unit, onSend: () -> Unit, onRename: () -> 
                     if (!r.editable) StatChip("📄", "GPX")
                     if (r.markers.isNotEmpty()) StatChip("📍", "${r.markers.size}")
                 }
+                if (doneAt > 0) Text(
+                    "✓ fait le " + java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.FRANCE).format(java.util.Date(doneAt)),
+                    fontSize = 12.sp, color = Forest, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp),
+                )
                 // état sur la montre : reçu (✓), en attente de connexion (⏳)
                 val acks by WatchSync.acks.collectAsState()
                 val waiting by WatchSync.pending.collectAsState()
@@ -463,6 +505,7 @@ fun RouteCard(r: Route, onOpen: () -> Unit, onSend: () -> Unit, onRename: () -> 
                         DropdownMenuItem(text = { Text(if (r.editable) "Modifier" else "Voir") }, onClick = { menu = false; onOpen() })
                         DropdownMenuItem(text = { Text("Renommer") }, onClick = { menu = false; onRename() })
                         DropdownMenuItem(text = { Text("Exporter le GPX") }, onClick = { menu = false; onGpx() })
+                        DropdownMenuItem(text = { Text(if (doneAt > 0) "Remettre dans « À faire »" else "Marquer comme fait") }, onClick = { menu = false; onToggleDone() })
                         DropdownMenuItem(text = { Text("Supprimer", color = Color(0xFFC92A2A)) }, onClick = { menu = false; onDelete() })
                     }
                 }

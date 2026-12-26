@@ -27,16 +27,23 @@ PY
 up()   { adb shell input swipe $cx $((H*88/100)) $cx $((H*30/100)) 150; sleep 2; }
 down() { adb shell input swipe $cx $((H/4)) $cx $((H*3/4)) 200; sleep 2; }
 adb logcat -c
-# 1. bibliothèque vide puis remplie
+back() { adb shell input keyevent KEYCODE_BACK; sleep 2; }
+# 1. accueil vide puis rempli (3 tuiles)
 adb shell am start -n fr.cedric.rando/.wear.MainActivity; sleep 8; shot 01_accueil_vide
 adb shell am force-stop fr.cedric.rando
-adb shell am start -n fr.cedric.rando/.wear.MainActivity --es uitest course; sleep 8; shot 02_bibliotheque
-adb shell input swipe $cx $((H*3/4)) $cx $((H/3)) 400; sleep 2; shot 03_bibliotheque_bas
-for k in 1 2 3; do adb shell input swipe $cx $((H*3/4)) $cx $((H/4)) 300; sleep 1; done; sleep 1; shot 04_reglages
-tap_text "GPS :"; sleep 2; shot 05_gps_economie
-tap_text "GPS :"; sleep 1; tap_text "GPS :"; sleep 2
-for k in 1 2 3 4 5; do adb shell input swipe $cx $((H/4)) $cx $((H*3/4)) 300; sleep 1; done
-# 2. carte d'un itinéraire et ses pages
+adb shell am start -n fr.cedric.rando/.wear.MainActivity --es uitest course; sleep 8; shot 02_accueil
+# mes randos
+tap_text "Mes randos"; sleep 3; shot 03_mes_randos
+tap_text "Boucle depuis"; sleep 3; shot 04_detail_rando
+adb shell input swipe $cx $((H*3/4)) $cx $((H/4)) 300; sleep 2; shot 04b_detail_rando_bas
+back; back; sleep 1; shot 04c_retour_accueil
+# réglages
+tap_text "Réglages"; sleep 3; shot 05_reglages
+tap_text "GPS :"; sleep 2; shot 05b_gps_economie
+tap_text "GPS :"; sleep 1; tap_text "GPS :"; sleep 1
+back
+# itinéraires
+tap_text "Itinéraires"; sleep 3; shot 06a_itineraires
 tap_text "Boucle du Revard"; sleep 12; shot 06_carte
 adb shell input tap $cx $cy; sleep 2; shot 07_carte_commandes
 sleep 6; up; shot 08_page_donnees

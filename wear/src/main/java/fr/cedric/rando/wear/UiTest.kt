@@ -42,6 +42,16 @@ object UiTest {
             put(JSONArray().apply { put(45.66); put(6.012); put("refuge"); put("Refuge") })
         }
         CourseStore.save(ctx, "demo", JSONObject().apply { put("name", "Boucle du Revard"); put("pts", pts); put("markers", markers) }.toString())
+        // deux randos terminées : une reçue par le téléphone, une en attente
+        val now = System.currentTimeMillis()
+        listOf(Triple("h1", "Boucle depuis Chez Garins", true), Triple("h2", "Découverte · Bauges", false)).forEachIndexed { k, (id, name, sent) ->
+            HikeStore.store(ctx, JSONObject().apply {
+                put("id", id); put("name", name); put("start", now - (k + 1) * 86_400_000L); put("end", now - (k + 1) * 86_400_000L + 5_400_000L)
+                put("walked", 6200.0 + k * 2500); put("movingMs", 4_800_000L); put("ascent", 412.0); put("descent", 405.0)
+                put("avgBpm", 108); put("maxBpm", 141); put("kcal", 560); put("marks", JSONArray())
+                put("samples", JSONArray().apply { for (j in 0..20) put(JSONArray().apply { put(now - j * 1000L); put(45.66 + j * 0.0005); put(6.03); put(1200); put(100) }) })
+            }, sent)
+        }
         CourseStore.save(ctx, "demo2", JSONObject().apply {
             put("name", "Tour du lac d'Annecy par le Semnoz et la Tournette, très longue")
             put("pts", JSONArray().apply { for (k in 0..50) put(JSONArray().apply { put(45.85 + k * 0.002); put(6.15); put(500 + k * 20) }) })
