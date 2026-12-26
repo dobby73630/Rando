@@ -7,3 +7,7 @@ local.properties
 .DS_Store
 captures/
 wear/build/
+
+# clé de signature : seule la version chiffrée (signing.tar.enc) est dans le dépôt
+app/keystore/rando-release.jks
+app/keystore/keystore.properties
