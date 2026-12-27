@@ -48,10 +48,14 @@ class MapMatchLiveTest {
         val failures = ArrayList<String>()
         // ville : avenue large avec contre-allées et trottoirs parallèles
         case("Champs-Élysées A/R", listOf(TP(48.87380, 2.29500), TP(48.86560, 2.32120), TP(48.87380, 2.29500)), failures)
-        // montagne : vraie boucle officielle des Bauges
-        val off = HikeFinder.official(45.60, 6.14, 10_000.0).firstOrNull { it.source == HikeSource.OFFICIAL }
-        val tr = off?.let { HikeFinder.officialTrack(it.ref) }
-        if (tr == null || tr.size < 10) failures.add("Bauges : tracé officiel indisponible") else case("Bauges · ${off.name}", tr, failures)
+        // montagne : une vraie boucle officielle (Bauges, sinon Vercors ou Vanoise si un portail ne répond pas)
+        val places = listOf("Bauges" to (45.60 to 6.14), "Vercors" to (45.07 to 5.55), "Vanoise" to (45.38 to 6.72))
+        val found = places.firstNotNullOfOrNull { (nm, ll) ->
+            val off = HikeFinder.official(ll.first, ll.second, 10_000.0).firstOrNull { it.source == HikeSource.OFFICIAL }
+            val tr = off?.let { HikeFinder.officialTrack(it.ref) }
+            if (tr != null && tr.size >= 10) Triple(nm, off, tr) else { println("### Recalage : $nm indisponible"); null }
+        }
+        if (found == null) failures.add("montagne : aucun tracé officiel disponible") else case("${found.first} · ${found.second.name}", found.third, failures)
         println("=========== RECALAGE : " + if (failures.isEmpty()) "OK" else failures.joinToString(" | "))
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
